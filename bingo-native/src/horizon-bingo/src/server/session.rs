@@ -582,7 +582,10 @@ impl Session {
         let finder = player_name(host, player);
         self.queue_consume(host, &finder, held, &items);
         self.send_tiles_after_find(host, &team);
-        self.send_score_to_all(host, &team);
+        self.send_lost(host, &team, lost.len());
+        if !items.is_empty() {
+            self.send_score_to_all(host, &team);
+        }
         for item in items {
             let shown = texts::item_captured(&finder, short_name(&item), host.item_name_key(&item));
             self.announce_item(host, &team, &shown, &texts::hidden_item_captured(&finder));
@@ -2313,7 +2316,10 @@ impl Session {
             self.announce_find(host, &texts::objective_captured(&name, &label));
         }
         self.send_tiles_after_find(host, team);
-        self.send_score_to_all(host, team);
+        self.send_lost(host, team, removed.len());
+        if !claimed.is_empty() {
+            self.send_score_to_all(host, team);
+        }
         self.announce_lines(host, team, &standing);
         self.check_goals(host);
         self.announce_leader(host, &standing);
@@ -2382,6 +2388,18 @@ impl Session {
         for player in host.players() {
             let on_team = self.teams.team_of(player.uuid) == Some(team);
             send(host, player.uuid, wire::score_update(on_team, team, score.clone()));
+        }
+    }
+
+    /// One `scored_item_lost` per square a team lost, to its own players (`ScoreUpdateService.sendItemLost`): their
+    /// client plays the lost sound. A loss sends no score packet, which would play a capture sound.
+    fn send_lost(&self, host: &mut dyn ServerHost, team: &str, squares: usize) {
+        for player in host.players() {
+            if self.teams.team_of(player.uuid) == Some(team) {
+                for _ in 0..squares {
+                    send(host, player.uuid, wire::item_lost());
+                }
+            }
         }
     }
 

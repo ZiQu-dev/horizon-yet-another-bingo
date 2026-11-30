@@ -51,6 +51,11 @@ pub fn countdown(seconds: i32) -> (&'static str, Vec<u8>) {
     ("countdown", encode(|w| packet.write(w)))
 }
 
+/// `scored_item_lost`: no payload.
+pub fn item_lost() -> (&'static str, Vec<u8>) {
+    ("scored_item_lost", encode(|w| crate::scoring::ScoredItemLostPacket.write(w)))
+}
+
 /// `card_reset`: no payload.
 pub fn card_reset() -> (&'static str, Vec<u8>) {
     ("card_reset", encode(|w| CardResetPacket.write(w)))
