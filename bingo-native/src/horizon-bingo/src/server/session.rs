@@ -2110,7 +2110,16 @@ impl Session {
             score.cards = i32::from(self.goal_met(team));
             return score;
         }
-        self.progress.get(team).map_or_else(TeamScore::default, |progress| scoring::team_score_goal(progress, self.rules.goal))
+        let mut score = self
+            .progress
+            .get(team)
+            .map_or_else(TeamScore::default, |progress| scoring::team_score_goal(progress, self.rules.goal));
+        // `BingoTeam.countCards`: the cards a team has completed as the winner, whatever its current card holds.
+        let won = self.completions.get(team).map_or(0, |list| list.iter().filter(|(_, is_winner)| *is_winner).count() as i32);
+        if self.is_multi() || won > 0 {
+            score.cards = won;
+        }
+        score
     }
 
     /// The items and lines a team has: those on its card, plus its persistent score (zero outside `ReplaceGoals`).
