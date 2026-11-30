@@ -263,3 +263,84 @@ fn consume_in_lockout_leaves_the_second_teams_item() {
     assert_eq!(host.clears(), vec![format!("clear Alice {} 1", items[0])]);
 }
 
+// ---- Objective cards ----
+
+const COPPER: &str = "objective:yet-another-minecraft-bingo:challenge/all_copper_armor";
+const FLINT: &str = "objective:yet-another-minecraft-bingo:challenge/never_get_flint_and_steel";
+const ARBALISTIC: &str = "objective:minecraft:adventure/arbalistic";
+const ARMOR: [&str; 4] = ["minecraft:copper_boots", "minecraft:copper_chestplate", "minecraft:copper_helmet", "minecraft:copper_leggings"];
+
+/// A card holding the three objective squares and 22 plain items.
+fn objective_start(rules: Options) -> (FakeHost, Session) {
+    let mut keys: Vec<String> = [COPPER, FLINT, ARBALISTIC].iter().map(|key| key.to_string()).collect();
+    keys.extend((0..22).map(|i| format!("minecraft:plain_{i}")));
+    let pool = Pool {
+        tiers: [vec![], vec![], vec![], keys[..9].to_vec(), keys[9..].to_vec()],
+        weights: [vec![], vec![], vec![], vec![1.0; 9], vec![1.0; 16]],
+        groups: Vec::new(),
+        skipped_tags: Vec::new(),
+        tag_files: 0,
+    };
+    let mut host = FakeHost::default();
+    let mut session = session(rules);
+    session.set_pool(pool);
+    start_with(&mut host, &mut session);
+    (host, session)
+}
+
+/// The tile shown with this id, if any square shows it.
+fn shown<'a>(packet: &'a CardTilesPacket, id: &str) -> Option<&'a CardTile> {
+    packet.tiles.iter().map(|(_, t)| t).find(|t| !t.is_hidden && t.id.as_deref().is_some_and(|found| found.contains(id)))
+}
+
+#[test]
+fn hidden_items_hides_objective_cards_until_a_square_is_seen() {
+    let (mut host, mut session) = objective_start(rules(true, false));
+    let at_start = host.card(ALICE, RED).expect("red");
+    // The "never get flint and steel" square is achieved at the start, so it is the only one shown.
+    assert_eq!(hidden_count(&at_start), 24, "{at_start:?}");
+    assert!(shown(&at_start, "minecraft:flint_and_steel").is_some());
+    assert_eq!(hidden_count(&host.card(CAROL, BLUE).expect("blue")), 24);
+
+    // One piece of the copper armour is enough to see the all-of square, though not to score it.
+    session.on_inventory(&mut host, ALICE, &held(&ARMOR[..1]));
+    let red = host.card(ALICE, RED).expect("red");
+    assert_eq!(shown(&red, "minecraft:copper_boots").expect("seen").progress, 0.0);
+    assert_eq!(hidden_count(&red), 23);
+
+    // A plain square is seen and scored.
+    session.on_inventory(&mut host, ALICE, &held(&["minecraft:plain_0"]));
+    let red = host.card(ALICE, RED).expect("red");
+    assert!(shown(&red, "minecraft:plain_0").is_some());
+    assert!(shown(&red, "minecraft:copper_boots").is_some(), "a seen square stays shown");
+    assert_eq!(hidden_count(&red), 22);
+}
+
+#[test]
+fn an_objective_find_is_starred_for_the_other_team() {
+    let (mut host, mut session) = objective_start(rules(true, false));
+    host.told.clear();
+    host.broadcasts.clear();
+    session.on_inventory(&mut host, ALICE, &held(&["minecraft:plain_0"]));
+    assert!(host.told_to(BOB).contains(&"Alice got *****"), "{:?} {:?}", host.told, host.broadcasts);
+    assert!(host.told_to(ALICE).iter().any(|line| line.contains("plain_0")));
+    assert!(!host.broadcasts.iter().any(|line| line.contains("plain_0")));
+}
+
+#[test]
+fn consume_takes_every_item_of_an_objective_square() {
+    let (mut host, mut session) = objective_start(rules(false, true));
+    session.on_inventory(&mut host, ALICE, &held(&["minecraft:plain_0"]));
+    assert_eq!(host.clears(), vec!["clear Alice minecraft:plain_0 1".to_string()]);
+    host.commands.clear();
+    session.on_inventory(&mut host, ALICE, &held(&ARMOR));
+    let expected: Vec<String> = ARMOR.iter().map(|item| format!("clear Alice {item} 1")).collect();
+    assert_eq!(host.clears(), expected);
+    // An advancement square has nothing to take.
+    host.commands.clear();
+    host.advancements.insert((ALICE, "minecraft:adventure/arbalistic".to_string()));
+    for _ in 0..20 {
+        session.tick(&mut host);
+    }
+    assert!(host.clears().is_empty(), "{:?}", host.commands);
+}

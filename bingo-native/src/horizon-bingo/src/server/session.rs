@@ -596,20 +596,6 @@ impl Session {
         self.save_playing(host);
     }
 
-    /// A chat line about a find, for the players who keep `itemMessages` on (the default). It is one broadcast when
-    /// everyone does.
-    fn announce_find(&self, host: &mut dyn ServerHost, line: &texts::Line) {
-        let wants = |uuid: u128| self.settings.get(&uuid).map_or(true, |settings| settings.item_messages);
-        let players = host.players();
-        if players.iter().all(|player| wants(player.uuid)) {
-            host.broadcast_line(line);
-        } else {
-            for player in players.iter().filter(|player| wants(player.uuid)) {
-                host.tell_line(player.uuid, line);
-            }
-        }
-    }
-
     /// A chat line about an item of `team`, a find or a loss, for the players who keep `itemMessages` on (the default).
     /// With hidden items, a player on no team or on another team gets `hidden` instead (`createItemScoredMessage`). It is
     /// one broadcast when everyone gets `shown`.
@@ -2235,7 +2221,8 @@ impl Session {
             let none: &[usize] = &[];
             let found = self.progress.get(viewer).map_or(none, |progress| progress.found.as_slice());
             let item_id = |item: &str| host.item_numeric_id(item);
-            return objectives::card_from_objectives(viewer, &squares, found, &item_id, &objectives::Tags::new(), should_notify).ok();
+            let views = self.views_for(Some(viewer));
+            return objectives::card_from_objectives_seen(viewer, &squares, found, &views, &item_id, &objectives::Tags::new(), should_notify).ok();
         }
         let found = self.found_on(index);
         let item_id = |item: &str| host.item_numeric_id(item);
@@ -2283,6 +2270,19 @@ impl Session {
         let mut found = before.clone();
         let inventory_mode = self.rules.mode == Mode::Inventory;
         let tags = objectives::Tags::new();
+        let holding: Vec<usize> = squares
+            .iter()
+            .enumerate()
+            .filter(|(_, square)| {
+                let items = objectives::seen_items(&square.objective, &tags);
+                members.iter().filter_map(|member| self.held.get(member)).any(|held| items.iter().any(|item| held.get(item).is_some_and(|&count| count >= 1)))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let seen = self.seen.entry(team.to_string()).or_default();
+        let seen_before = seen.len();
+        hidden_consume::record_seen(seen, &holding);
+        let newly_seen = seen.len() != seen_before;
         if self.objective_runtime.len() <= index {
             self.objective_runtime.resize_with(index + 1, Runtime::default);
         }
@@ -2300,6 +2300,9 @@ impl Session {
         };
         found.retain(|square| !newly.contains(square) || claimed.contains(square));
         if found == before {
+            if newly_seen && self.rules.hidden_consume.hidden_items {
+                self.send_tiles_after_find(host, team);
+            }
             return;
         }
         let removed: Vec<usize> = before.iter().filter(|square| !found.contains(square)).copied().collect();
@@ -2309,8 +2312,18 @@ impl Session {
         self.captures.lost(team, &removed);
         let name = player_name(&*host, who);
         for square in &claimed {
+            // Consume items: from the member whose report found the square, else from one who holds its items.
+            let taker = finder.iter().chain(&members).find_map(|member| {
+                let held = self.held.get(member)?;
+                let items = objectives::consumed_items(&squares[*square].objective, held, &tags);
+                (!items.is_empty()).then(|| (*member, held, items))
+            });
+            if let Some((member, held, items)) = taker {
+                let from = player_name(&*host, member);
+                self.queue_consume(host, &from, held, &items);
+            }
             let label = objectives::describe(&squares[*square].objective);
-            self.announce_find(host, &texts::objective_captured(&name, &label));
+            self.announce_item(host, team, &texts::objective_captured(&name, &label), &texts::hidden_item_captured(&name));
         }
         self.send_tiles_after_find(host, team);
         self.send_score_to_all(host, team);
