@@ -36,6 +36,8 @@ pub enum Command {
     ModeOff(Mode),
     /// `mode hidden_items on|off` or `mode consume_items on|off`: the card flag, on (true) or off (false).
     CardMode(CardMode, bool),
+    /// `mode hidden_items` or `mode consume_items` with no value: flips the flag (`executesToggle`).
+    CardModeToggle(CardMode),
     /// `endwhen never|first_win|all_win` or `endwhen teams_win <n>`.
     EndWhen(EndWhen),
     /// `pvp`, `keepinventory`, `elytra` or `nightvision`, with `on` (true) or `off` (false).
@@ -205,6 +207,8 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "goal" => parse_goal(&args),
         "mode" => match args.as_slice() {
             [] => Err("Usage: mode standard|inventory|lockout".to_string()),
+            [kind] if kind.eq_ignore_ascii_case("hidden_items") => Ok(Command::CardModeToggle(CardMode::HiddenItems)),
+            [kind] if kind.eq_ignore_ascii_case("consume_items") => Ok(Command::CardModeToggle(CardMode::ConsumeItems)),
             [kind, value] if kind.eq_ignore_ascii_case("hidden_items") => parse_card_mode("hidden_items", CardMode::HiddenItems, value),
             [kind, value] if kind.eq_ignore_ascii_case("consume_items") => parse_card_mode("consume_items", CardMode::ConsumeItems, value),
             [kind, value] if kind.eq_ignore_ascii_case("lockout") || kind.eq_ignore_ascii_case("inventory") => {
@@ -279,6 +283,7 @@ pub fn requires_op(command: &Command) -> bool {
         | Command::Mode(_)
         | Command::ModeOff(_)
         | Command::CardMode(..)
+        | Command::CardModeToggle(_)
         | Command::EndWhen(_)
         | Command::Toggle(..)
         | Command::SpawnDistance(_)

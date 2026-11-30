@@ -485,6 +485,7 @@ impl Session {
             }
             GameStatus::Postgame => {
                 self.send_game_over(host, player.uuid, true);
+                self.send_postgame_cards(host, player.uuid);
                 self.send_vote_updates(host);
             }
             GameStatus::Starting => {}
@@ -746,6 +747,7 @@ impl Session {
         let ends = scoring::game_should_end(self.rules.end_when, self.reached.len(), keys.len());
         if !ends {
             self.announce_finished(host, &newly);
+            self.reveal_finished(host, &newly);
         }
         if ends {
             self.end_game(host, self.reached.first().cloned());
@@ -771,6 +773,15 @@ impl Session {
             host.tell_spans(player.uuid, std::slice::from_ref(&wait));
             if host.is_operator(player.uuid) {
                 host.tell_spans(player.uuid, std::slice::from_ref(&operator));
+            }
+        }
+    }
+
+    /// With hidden items, a team that has finished sees its whole card at once.
+    fn reveal_finished(&self, host: &mut dyn ServerHost, teams: &[String]) {
+        if self.rules.hidden_consume.hidden_items {
+            for team in teams {
+                self.send_tiles_after_find(host, team);
             }
         }
     }
@@ -843,7 +854,10 @@ impl Session {
         }
 
         settle_pending(&mut rounds, self.cards.len(), || self.make_card(now));
+        let reached_before = self.reached.len();
         let changed = self.apply_rounds(rounds);
+        let newly_finished = self.reached.get(reached_before..).unwrap_or_default().to_vec();
+        self.reveal_finished(host, &newly_finished);
         for team in &changed {
             self.send_new_card(host, team);
         }
@@ -1368,6 +1382,14 @@ impl Session {
                 },
                 "card mode",
             ),
+            Command::CardModeToggle(mode) => {
+                let flags = self.rules.hidden_consume;
+                let on = match mode {
+                    CardMode::HiddenItems => !flags.hidden_items,
+                    CardMode::ConsumeItems => !flags.consume_items,
+                };
+                self.run(host, player, Command::CardMode(mode, on))
+            }
             Command::EndWhen(end_when) => self.set_rule(host, |rules| rules.end_when = end_when, "end condition"),
             Command::Toggle(toggle, on) => self.set_rule(host, |rules| rules.set_toggle(toggle, on), "setting"),
             Command::SpawnDistance(chunks) => self.set_rule(host, |rules| rules.spawn_distance = chunks, "spawn distance"),
@@ -1827,8 +1849,27 @@ impl Session {
     /// What a player gets to see the game: every team with online members, the tiles of their own team (none for a
     /// spectator), the open card and the score of every team.
     fn send_round(&self, host: &mut dyn ServerHost, player: u128) {
-        let players = host.players();
         let own = self.teams.team_of(player);
+        self.send_card_display(host, player, own);
+
+        match own {
+            Some(team) => {
+                if let Some(tiles) = self.tiles_for(&*host, team, false) {
+                    send(host, player, tiles);
+                }
+            }
+            None => self.send_every_card(host, player),
+        }
+        send(host, player, wire::open_card(own));
+        for key in self.teams.teams() {
+            send(host, player, wire::score_update(own == Some(key), key, self.score(key)));
+        }
+    }
+
+    /// The card headers of every team with online members: only `own`'s card for a player of that team, every card for
+    /// `None`.
+    fn send_card_display(&self, host: &mut dyn ServerHost, player: u128, own: Option<&str>) {
+        let players = host.players();
         let view: Vec<(&str, &str, &str, Vec<Player>)> = self
             .teams
             .teams()
@@ -1845,16 +1886,12 @@ impl Session {
             })
             .collect();
         send(host, player, wire::display_cards_all(&view));
+    }
 
-        if let Some(team) = own {
-            if let Some(tiles) = self.tiles_for(&*host, team, false) {
-                send(host, player, tiles);
-            }
-        }
-        send(host, player, wire::open_card(own));
-        for key in self.teams.teams() {
-            send(host, player, wire::score_update(own == Some(key), key, self.score(key)));
-        }
+    /// After the game one player views every team's card, with every square shown.
+    fn send_postgame_cards(&self, host: &mut dyn ServerHost, player: u128) {
+        self.send_card_display(host, player, None);
+        self.send_every_card(host, player);
     }
 
     /// The end screen's vote options to everyone online (Postgame): the primary button's text and the More list.
@@ -1978,15 +2015,9 @@ impl Session {
             self.send_game_over(host, player.uuid, false);
         }
         self.send_vote_updates(host);
-        // Postgame shows every square, so each team's card is sent again with nothing hidden.
-        if self.rules.hidden_consume.hidden_items {
-            for player in host.players() {
-                if let Some(team) = self.teams.team_of(player.uuid) {
-                    if let Some(tiles) = self.tiles_for(&*host, team, false) {
-                        send(host, player.uuid, tiles);
-                    }
-                }
-            }
+        // After the game everyone views every card, with nothing hidden.
+        for player in host.players() {
+            self.send_postgame_cards(host, player.uuid);
         }
         self.send_end_summary(host);
     }
@@ -2338,9 +2369,26 @@ impl Session {
     /// After a find: each player on a team gets the tiles of their team. Only the members of the finding team are told.
     fn send_tiles_after_find(&self, host: &mut dyn ServerHost, finder: &str) {
         for player in host.players() {
-            let Some(team) = self.teams.team_of(player.uuid) else { continue };
+            let Some(team) = self.teams.team_of(player.uuid) else {
+                for key in self.teams.teams() {
+                    if let Some(tiles) = self.tiles_for(&*host, key, key == finder) {
+                        send(host, player.uuid, tiles);
+                    }
+                }
+                continue;
+            };
             if let Some(tiles) = self.tiles_for(&*host, team, team == finder) {
                 send(host, player.uuid, tiles);
+            }
+        }
+    }
+
+    /// Every team's card to one player, each as its own team sees it: what a player on no team watches during play, and
+    /// everyone after the game (`CardViewService.isViewingSpectatorCards`).
+    fn send_every_card(&self, host: &mut dyn ServerHost, player: u128) {
+        for key in self.teams.teams() {
+            if let Some(tiles) = self.tiles_for(&*host, key, false) {
+                send(host, player, tiles);
             }
         }
     }
