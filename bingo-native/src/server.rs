@@ -114,7 +114,7 @@ const USAGES: [(&str, &str); 53] = [
     ("spectator", "spectator"),
 ];
 /// The most console commands queued for the next server tick; more are dropped and logged.
-const COMMAND_QUEUE_MAX: usize = 256;
+const COMMAND_QUEUE_MAX: usize = 2048;
 
 /// The one session of this server. Made on the first server hook.
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
@@ -371,6 +371,23 @@ impl ServerHost for ServerAdapter<'_> {
             .player(player)?
             .stat(&*self.host, kind, key)
             .map(i64::from)
+    }
+
+    fn reset_stats(&mut self, player: u128) {
+        let done = self
+            .host
+            .player(player)
+            .is_some_and(|handle| handle.set_statistics(&mut *self.host, r#"{"stats":{}}"#));
+        if !done {
+            log(&format!("bingo: statistics of {player:032x} not reset"));
+        }
+    }
+
+    fn forget_advancements(&mut self, player: u128) {
+        ADVANCEMENTS_DONE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(uuid, _)| *uuid != player);
     }
 
     fn has_advancement(&self, player: u128, id: &str) -> bool {

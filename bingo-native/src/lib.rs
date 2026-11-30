@@ -11,7 +11,7 @@ use mod_api::{
     CommandArgumentValue, CommandInvocation, CommandSource, ConfigPath, DrawContext, Flow, GuiLayerPostEvent,
     GuiLayerPreEvent, Hooks, IPayloadContext, IPayloadHandler, KeyRegistration, MenuClickedEvent, MenuClosedEvent,
     PayloadBytes, PayloadHandleError, PayloadId, PlayerInventoryChangedEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
-    RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ScreenKeyPressedPreEvent,
+    PlayerAdvancementDoneEvent, PlayerRespawnedEvent, RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerAboutToStartEvent, ServerChatEvent, ServerHost, ServerTickEvent,
     EntityRef, HostSide, RightClickBlockEvent, HudMode, Identifier, ItemKey, LevelsResetEvent, SoundPlay, Text,
@@ -879,6 +879,11 @@ impl Hooks for Mod {
 
     fn player_inventory_changed(&self, host: &mut dyn ServerHost, event: &mut PlayerInventoryChangedEvent<'_>) {
         server::player_inventory_changed(host, event.player, event.stacks);
+    }
+
+    /// The advancement squares are scored from this (`ServerAdapter::has_advancement`).
+    fn player_advancement_done(&self, _host: &mut dyn ServerHost, event: &mut PlayerAdvancementDoneEvent<'_>) {
+        server::advancement_done(event.player, event.advancement);
     }
 
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {

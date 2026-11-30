@@ -211,6 +211,8 @@ pub struct Session {
     score_updated: BTreeMap<String, u64>,
 }
 
+mod round;
+
 /// A team's score and the round's leader before its progress changes. The change is announced from these and the
 /// score after it (`ScoredItemCheck.updateScores` and `postTickCards`).
 #[derive(Debug, Clone)]
@@ -1806,15 +1808,16 @@ impl Session {
         self.forfeit = false;
         self.end_reason = None;
         let players = host.players();
+        // The new day of the new round (`GameRuleController`: the overworld's time is 0 as play begins).
+        host.command("time set 0");
         for player in &players {
+            self.reset_player(host, player.uuid, &player.name);
             if self.teams.team_of(player.uuid).is_some() {
                 host.command(&format!("gamemode survival {}", player.name));
                 if self.rules.elytra {
                     host.command(&format!("give {} elytra", player.name));
                 }
-                for command in self.rules.kit.give_commands(&player.name) {
-                    host.command(&command);
-                }
+                self.equip_player(host, &player.name);
             } else {
                 host.command(&format!("gamemode spectator {}", player.name));
             }
@@ -2064,8 +2067,11 @@ impl Session {
         }
         send_all(host, wire::game_reset());
         send_all(host, wire::card_reset());
-        // Back in PREGAME: adventure mode for everyone (`PlayerController.updateGameMode`).
+        // Back in PREGAME: everyone is reset and in adventure mode (`PlayerController.updateGameMode`). The lobby book
+        // goes with the inventory, so it is given again.
         for player in host.players() {
+            self.reset_player(host, player.uuid, &player.name);
+            self.books_given.remove(&player.uuid);
             host.command(&format!("gamemode adventure {}", player.name));
         }
         self.cards.clear();
