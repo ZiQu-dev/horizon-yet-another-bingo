@@ -233,3 +233,61 @@ fn the_best_time_tile_shows_the_fastest_game_of_these_rules() {
     assert_eq!(world.panel().best_time_ms, None);
     assert!(world.tile_text(Tile::BestTime).contains("bingo.stats.best_time.not_set"));
 }
+
+#[test]
+fn the_shuffle_tile_is_gone_and_does_nothing_while_auto_shuffle_is_on() {
+    let mut world = World::new(&[(ALICE, "Alice"), (BOB, "Bob")]);
+    assert!(world.tile_text(Tile::Shuffle).contains("Shuffle!"));
+    // Off: the tile shuffles the two players over the three teams of the rules.
+    assert!(matches!(world.click(ALICE, true, Tile::Shuffle), Seen::Ran(line, _) if line == "shuffleteams 3"));
+    let before = world.panel();
+    assert!(matches!(world.click(ALICE, true, Tile::AutoShuffle), Seen::Ran(line, _) if line == "autoshuffle on"));
+    assert!(world.session.rules().team_auto_shuffle);
+    // The tile is made again: air, no label.
+    let refresh = lobby_scene::refresh_commands(&before, &world.panel()).join("\n");
+    assert!(refresh.contains(&lobby_scene::tile_tag(Tile::Shuffle)));
+    assert!(world.tile_text(Tile::Shuffle).contains("minecraft:air"));
+    assert!(!world.tile_text(Tile::Shuffle).contains("Shuffle!"));
+    assert_eq!(world.click(ALICE, true, Tile::Shuffle), Seen::Nothing);
+    // Off again: the button is back.
+    world.click(ALICE, true, Tile::AutoShuffle);
+    assert!(world.tile_text(Tile::Shuffle).contains("Shuffle!"));
+}
+
+#[test]
+fn auto_shuffle_and_the_team_count_make_the_teams_of_the_next_game() {
+    let mut world = World::new(&[(ALICE, "Alice"), (BOB, "Bob")]);
+    // Three teams by default; one fewer is two, and the count stops at one.
+    assert!(matches!(world.click(ALICE, true, Tile::TeamsFewer), Seen::Ran(line, _) if line == "teams 2"));
+    assert!(world.tile_text(Tile::Teams).contains("bingo.game.team_count_2"));
+    world.click(ALICE, true, Tile::TeamsFewer);
+    assert_eq!(world.panel().teams, 1);
+    assert_eq!(world.click(ALICE, true, Tile::TeamsFewer), Seen::Nothing);
+    world.click(ALICE, true, Tile::TeamsMore);
+    assert_eq!(world.panel().teams, 2);
+    for _ in 0..10 {
+        world.click(ALICE, true, Tile::TeamsMore);
+    }
+    assert_eq!(world.panel().teams, 8);
+    for _ in 0..6 {
+        world.click(ALICE, true, Tile::TeamsFewer);
+    }
+    world.click(ALICE, true, Tile::AutoShuffle);
+    // Nobody picked a team: the auto shuffle gives each one at the start, on two different teams.
+    start(&mut world);
+    let members = world.game()["members"].as_array().unwrap().clone();
+    assert_eq!(members.len(), 2, "{members:?}");
+    assert_ne!(members[0]["team"], members[1]["team"]);
+}
+
+#[test]
+fn the_shuffle_tile_puts_players_on_the_count_of_teams() {
+    let mut world = World::new(&[(ALICE, "Alice"), (BOB, "Bob")]);
+    world.click(ALICE, true, Tile::TeamsFewer);
+    world.click(ALICE, true, Tile::TeamsFewer);
+    world.click(ALICE, true, Tile::Shuffle);
+    start(&mut world);
+    let members = world.game()["members"].as_array().unwrap().clone();
+    assert_eq!(members.len(), 2);
+    assert_eq!(members[0]["team"], members[1]["team"], "one team: both on it");
+}

@@ -628,6 +628,8 @@ fn tile_label(tile: Tile, state: &PanelState, ink: &str) -> String {
         Tile::Difficulty(index) => plain(texts::lobby_panel_difficulty_name(index)),
         Tile::Customize => plain(texts::lobby_panel_customize()),
         Tile::AutoShuffle => plain(texts::lobby_panel_auto_shuffle_label()),
+        // Hidden while the auto shuffle is on (`Teams.kt`: an empty text, so the tile's block is air too).
+        Tile::Shuffle if state.auto_shuffle => quoted("", true),
         Tile::Shuffle => plain(texts::lobby_panel_shuffle_now()),
         Tile::Reroll => plain(texts::lobby_panel_reroll_card()),
         Tile::Start => extra(&translated("bingo.options.start", "START", &[], None), ink),
@@ -666,6 +668,7 @@ fn tile_displays(def: &Def, state: &PanelState) -> Vec<Display> {
         Style::Toggle | Style::Mode(_) => ("minecraft:gray_concrete", 14),
         Style::Button { sky, .. } => ("minecraft:gray_concrete", sky),
     };
+    let block = if def.tile == Tile::Shuffle && state.auto_shuffle { "minecraft:air" } else { block };
     let ink = if on { "black" } else { "gray" };
     let text = |x: f64, y: i32, z: f64, scale: f64, line_width: i32, shadow: bool, text: String| Display::Text {
         pos: [x, blocks(1700 + y), z],

@@ -542,15 +542,20 @@ fn root(view: &View) -> Vec<(usize, Slot)> {
                 "reroll",
             ),
         ),
+        // While the auto shuffle is on there is no shuffle button (`Teams.kt`): the slot only says why.
         at(
             ROOT_SHUFFLE_SLOT,
-            button(
-                view,
-                "minecraft:ender_eye",
-                "Shuffle teams",
-                "Shuffles the players over the teams.",
-                &format!("shuffleteams {}", rules.team_count),
-            ),
+            if rules.team_auto_shuffle {
+                info("minecraft:ender_eye", "Shuffle teams", vec!["The teams are shuffled when the round starts.".to_string()])
+            } else {
+                button(
+                    view,
+                    "minecraft:ender_eye",
+                    "Shuffle teams",
+                    "Shuffles the players over the teams.",
+                    &format!("shuffleteams {}", rules.team_count),
+                )
+            },
         ),
         at(
             ROOT_DEFAULTS_SLOT,
