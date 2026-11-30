@@ -24,7 +24,7 @@ use super::multicard::{
     compare_teams, leading_team, StalemateBehavior, TeamRound, WinCondition,
 };
 use super::objectives::{self, Runtime};
-use super::options::{EndWhen, Goal, Mode, Options};
+use super::options::{Toggle, EndWhen, Goal, Mode, Options};
 use super::prefs::{self, Setting};
 use super::reroll_spam::{self, Effect, RerollSpam};
 use super::ready::{encode_update_v2, postgame_packet, vote_for_id, ReadyOptions, ReadyTimer};
@@ -1380,11 +1380,14 @@ impl Session {
                 },
                 "card mode",
             ),
-            Command::EndWhen(end_when) => self.set_rule(host, |rules| rules.end_when = end_when, "end condition"),
+            Command::EndWhen(end_when) => self.set_live_rule(host, |rules| rules.end_when = end_when, "end condition"),
+            Command::Toggle(toggle @ (Toggle::Pvp | Toggle::KeepInventory | Toggle::Elytra | Toggle::NightVision), on) => {
+                self.set_live_rule(host, |rules| rules.set_toggle(toggle, on), "setting")
+            }
             Command::Toggle(toggle, on) => self.set_rule(host, |rules| rules.set_toggle(toggle, on), "setting"),
-            Command::SpawnDistance(chunks) => self.set_rule(host, |rules| rules.spawn_distance = chunks, "spawn distance"),
-            Command::PlayTo(win) => self.set_rule(host, |rules| rules.win_condition = win, "win condition"),
-            Command::Stalemate(behaviour) => self.set_rule(host, |rules| rules.stalemate = behaviour, "stalemate behaviour"),
+            Command::SpawnDistance(chunks) => self.set_live_rule(host, |rules| rules.spawn_distance = chunks, "spawn distance"),
+            Command::PlayTo(win) => self.set_live_rule(host, |rules| rules.win_condition = win, "win condition"),
+            Command::Stalemate(behaviour) => self.set_live_rule(host, |rules| rules.stalemate = behaviour, "stalemate behaviour"),
             Command::Options => self.options_text(),
             Command::Vote(choice) => match player {
                 Some(player) => self.vote(host, player, choice),
@@ -2828,6 +2831,29 @@ impl Session {
         change(&mut self.rules);
         host.write_file(OPTIONS_FILE, &store::options_to_json(&self.rules));
         self.options_text()
+    }
+
+    /// A rule the original also changes while the game is played (`hasConfigureGame`: Pregame or Playing). In play
+    /// it takes effect at once: the game rules are written (`GameRuleController`) and the end is checked again.
+    fn set_live_rule(&mut self, host: &mut dyn ServerHost, change: impl FnOnce(&mut Options), what: &str) -> String {
+        if self.game.status() != GameStatus::Playing {
+            return self.set_rule(host, change, what);
+        }
+        let before = self.rules.clone();
+        change(&mut self.rules);
+        host.write_file(OPTIONS_FILE, &store::options_to_json(&self.rules));
+        let answer = self.options_text();
+        if before.pvp != self.rules.pvp {
+            host.set_game_rule("pvp", self.rules.pvp);
+        }
+        if before.keep_inventory != self.rules.keep_inventory {
+            host.set_game_rule("keep_inventory", self.rules.keep_inventory);
+        }
+        if before.end_when != self.rules.end_when || before.stalemate != self.rules.stalemate {
+            self.check_goals(host);
+        }
+        self.save_playing(host);
+        answer
     }
 
     /// `/bingo options`: the rules of the round.

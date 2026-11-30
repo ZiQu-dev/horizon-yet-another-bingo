@@ -4,6 +4,9 @@
 //! `NightVisionController.kt`, `GameRuleController.kt`, `SpawnService.kt`, `CardService.kt`).
 use std::collections::HashMap;
 
+use horizon_bingo::buf::decode;
+use horizon_bingo::update_card_tiles::CardTilesPacket;
+
 use horizon_bingo::server::game::GameOptions;
 use horizon_bingo::server::host::ServerHost;
 use horizon_bingo::server::ready::ReadyOptions;
@@ -21,6 +24,7 @@ struct FakeHost {
     files: HashMap<String, String>,
     /// Each player's effects the host reports: absent is none.
     night_vision: HashMap<u128, i32>,
+    sent: Vec<(u128, String, Vec<u8>)>,
 }
 
 impl FakeHost {
@@ -30,7 +34,9 @@ impl FakeHost {
 }
 
 impl ServerHost for FakeHost {
-    fn send(&mut self, _: u128, _: &str, _: Vec<u8>) {}
+    fn send(&mut self, player: u128, path: &str, payload: Vec<u8>) {
+        self.sent.push((player, path.to_string(), payload));
+    }
     fn tell(&mut self, _: u128, _: &str) {}
     fn broadcast(&mut self, _: &str) {}
     fn players(&self) -> Vec<Player> {
@@ -105,4 +111,43 @@ fn night_vision_comes_back_after_a_death_or_milk_takes_it() {
     host.night_vision.remove(&ALICE);
     ticks(&mut session, &mut host, 10);
     assert_eq!(host.take_commands().into_iter().filter(|line| line.starts_with("effect")).collect::<Vec<_>>(), [give]);
+}
+
+/// The items of the card the player's team plays, from the newest tiles sent to the player.
+fn card_items(host: &FakeHost, player: u128) -> Vec<String> {
+    let (_, _, payload) = host.sent.iter().rev().find(|(to, path, _)| *to == player && path == "update_card_tiles").expect("tiles");
+    let tiles = decode(payload, CardTilesPacket::read).expect("tiles decode");
+    tiles.tiles.iter().map(|(_, tile)| tile.id.clone().expect("every tile has an item")).collect()
+}
+
+/// Red finds the squares of one row of the card (the five items are held).
+fn find_row(session: &mut Session, host: &mut FakeHost, player: u128) {
+    let items: HashMap<String, u32> = card_items(host, player).into_iter().take(5).map(|item| (item, 1)).collect();
+    session.on_inventory(host, player, &items);
+}
+
+fn playing(session: &mut Session, host: &mut FakeHost) -> bool {
+    run(session, host, "status").contains("Playing")
+}
+
+#[test]
+fn pvp_and_keep_inventory_changed_in_play_set_the_game_rules_at_once() {
+    let (mut session, mut host) = lobby(None);
+    start(&mut session, &mut host);
+    assert_eq!((host.rules["pvp"], host.rules["keep_inventory"]), (true, false), "the defaults");
+    assert!(run(&mut session, &mut host, "pvp off").contains("PvP: off"));
+    assert!(run(&mut session, &mut host, "keepinventory on").contains("Keep inventory: on"));
+    assert_eq!((host.rules["pvp"], host.rules["keep_inventory"]), (false, true));
+}
+
+#[test]
+fn end_when_changed_in_play_is_checked_at_once() {
+    let (mut session, mut host) = lobby(None);
+    run(&mut session, &mut host, "endwhen never");
+    start(&mut session, &mut host);
+    ticks(&mut session, &mut host, 5);
+    find_row(&mut session, &mut host, ALICE);
+    assert!(playing(&mut session, &mut host), "never: the row does not end the game");
+    run(&mut session, &mut host, "endwhen first_win");
+    assert!(!playing(&mut session, &mut host), "first win: Red has won");
 }
