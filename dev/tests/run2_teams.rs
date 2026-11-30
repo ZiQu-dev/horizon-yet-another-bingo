@@ -1,0 +1,202 @@
+//! Teams and ready, played as players do it, against the original's `TeamService`, `JoinCommand`, `ReadyService`,
+//! `ReadyController` and `GameService.start`. 600 s countdown, 20 ticks per second.
+use horizon_bingo::buf::{decode, encode};
+use horizon_bingo::ready::SetReadyPacket;
+use horizon_bingo::ready_update::ReadyUpdatePacket;
+use horizon_bingo::server::game::GameOptions;
+use horizon_bingo::server::host::ServerHost;
+use horizon_bingo::server::lobby_scene::{self, Click};
+use horizon_bingo::server::ready::ReadyOptions;
+use horizon_bingo::server::session::{Session, SessionOptions};
+use horizon_bingo::server::texts::Line;
+use horizon_bingo::server::types::Player;
+
+const ALICE: u128 = 1;
+const BOB: u128 = 2;
+const CAROL: u128 = 3;
+
+#[derive(Default)]
+struct FakeHost {
+    online: Vec<Player>,
+    operators: Vec<u128>,
+    sent: Vec<(u128, String, Vec<u8>)>,
+    told: Vec<(u128, String)>,
+    commands: Vec<String>,
+    titles: Vec<(u128, String, String)>,
+}
+
+impl ServerHost for FakeHost {
+    fn send(&mut self, player: u128, path: &str, payload: Vec<u8>) {
+        self.sent.push((player, path.to_string(), payload));
+    }
+    fn tell(&mut self, player: u128, line: &str) {
+        self.told.push((player, line.to_string()));
+    }
+    fn tell_line(&mut self, player: u128, line: &Line) {
+        self.told.push((player, line.render()));
+    }
+    fn show_title(&mut self, player: u128, title: &Line, subtitle: &Line, _color: Option<&str>) {
+        self.titles.push((player, title.render(), subtitle.render()));
+    }
+    fn broadcast(&mut self, _line: &str) {}
+    fn players(&self) -> Vec<Player> {
+        self.online.clone()
+    }
+    fn item_numeric_id(&self, item: &str) -> Option<i32> {
+        Some(item.len() as i32)
+    }
+    fn command(&mut self, line: &str) {
+        self.commands.push(line.to_string());
+    }
+    fn boss_bar(&mut self, _: u128, _: &str, _: &str, _: f32, _: bool) {}
+    fn is_operator(&self, player: u128) -> bool {
+        self.operators.contains(&player)
+    }
+}
+
+struct Server {
+    session: Session,
+    host: FakeHost,
+}
+
+impl Server {
+    fn new() -> Self {
+        let options = SessionOptions {
+            seed: 7,
+            game: GameOptions { countdown_secs: 0, time_limit_secs: None },
+            ready: ReadyOptions::default(),
+            spread: None,
+            ..SessionOptions::default()
+        };
+        Self { session: Session::new(options), host: FakeHost::default() }
+    }
+
+    fn connect(&mut self, uuid: u128, name: &str) {
+        let player = Player { uuid, name: name.to_string() };
+        self.host.online.push(player.clone());
+        self.session.on_join(&mut self.host, &player);
+    }
+
+    fn run(&mut self, player: u128, line: &str) -> String {
+        self.session.command(&mut self.host, Some(player), line)
+    }
+
+    /// A right click on a team's pad, as the adapter turns it into a command.
+    fn pad(&mut self, player: u128, team: &str) -> String {
+        let (_, pos) = lobby_scene::PADS.iter().find(|(key, _)| *key == team).copied().expect("a pad");
+        let point = [pos[0] as f64 + 0.5, pos[1] as f64 + 0.5, pos[2] as f64 + 0.5];
+        match lobby_scene::click_at(pos, point) {
+            Some(Click::Join(team)) => self.run(player, &format!("join {team}")),
+            other => panic!("the pad gave {other:?}"),
+        }
+    }
+
+    /// The client's `set_ready_v2` (sneak and the card key, or a button of the end screen).
+    fn packet(&mut self, player: u128, is_ready: bool, option_id: Option<u128>) {
+        let payload = encode(|w| SetReadyPacket { is_ready, option_id }.write_v2(w));
+        self.session.on_packet(&mut self.host, player, "set_ready_v2", &payload);
+    }
+
+    fn ticks(&mut self, n: u32) {
+        for _ in 0..n {
+            self.session.tick(&mut self.host);
+        }
+    }
+
+    /// The latest ready packet the player got.
+    fn ready_screen(&self, player: u128) -> ReadyUpdatePacket {
+        let (_, _, payload) = self
+            .host
+            .sent
+            .iter()
+            .rev()
+            .find(|(to, path, _)| *to == player && path == "ready_timer_update_v2")
+            .expect("a ready packet");
+        decode(payload, ReadyUpdatePacket::read_v2).expect("decodes")
+    }
+
+    fn playing(&self) -> bool {
+        !self.session.is_pregame() && !self.session.is_postgame()
+    }
+}
+
+fn two_on_teams() -> Server {
+    let mut s = Server::new();
+    s.connect(ALICE, "Alice");
+    s.connect(BOB, "Bob");
+    s.pad(ALICE, "bingo_red");
+    s.pad(BOB, "bingo_blue");
+    s
+}
+
+#[test]
+fn a_spectator_can_ready_up_and_counts_towards_the_countdown() {
+    let mut s = two_on_teams();
+    s.connect(CAROL, "Carol");
+    s.run(CAROL, "join spectators");
+    assert_eq!(s.run(CAROL, "ready"), "Carol is ready!");
+    // One of three ready: (1 - 1/3) * 600 s = 400 s.
+    assert!((399_900..=400_100).contains(&s.ready_screen(ALICE).remaining_millis));
+}
+
+#[test]
+fn the_countdown_waits_until_every_player_has_chosen_a_team() {
+    let mut s = Server::new();
+    s.connect(ALICE, "Alice");
+    s.connect(BOB, "Bob");
+    s.run(BOB, "join spectators");
+    s.ticks(20);
+    assert!(!s.ready_screen(ALICE).is_running, "Alice has not chosen");
+    s.run(ALICE, "autoshuffle on");
+    s.ticks(20);
+    assert!(!s.ready_screen(ALICE).is_running, "auto shuffle does not stand in for choosing");
+    s.pad(ALICE, "bingo_red");
+    s.ticks(20);
+    assert!(s.ready_screen(ALICE).is_running);
+}
+
+#[test]
+fn changing_teams_keeps_ready_and_spectating_drops_it() {
+    let mut s = two_on_teams();
+    s.run(ALICE, "ready");
+    s.pad(ALICE, "bingo_green");
+    s.ticks(10);
+    assert!(s.ready_screen(ALICE).is_ready);
+    s.run(ALICE, "join spectators");
+    s.ticks(10);
+    assert!(!s.ready_screen(ALICE).is_ready);
+}
+
+#[test]
+fn the_sneak_ready_packet_follows_the_command_rules_and_starts_the_game() {
+    let mut s = two_on_teams();
+    s.connect(CAROL, "Carol");
+    s.packet(CAROL, true, None);
+    assert_eq!(s.host.told.last().unwrap().0, CAROL);
+    assert!(s.host.told.last().unwrap().1.starts_with("You cannot ready up without joining a team!"));
+    s.pad(CAROL, "bingo_green");
+    for player in [ALICE, BOB, CAROL] {
+        s.packet(player, true, None);
+    }
+    s.ticks(2);
+    assert!(s.playing(), "everyone ready starts the game at once");
+}
+
+#[test]
+fn an_operator_taking_ready_back_clears_everyones_and_an_option_change_resets_the_timer() {
+    let mut s = two_on_teams();
+    s.connect(CAROL, "Carol");
+    s.pad(CAROL, "bingo_green");
+    s.host.operators.push(ALICE);
+    s.run(ALICE, "ready");
+    s.run(BOB, "ready");
+    s.run(ALICE, "ready");
+    assert_eq!(s.ready_screen(CAROL).ready_players, 0);
+    s.run(BOB, "ready");
+    s.ticks(400);
+    s.run(ALICE, "goal lines 2");
+    s.ticks(10);
+    let screen = s.ready_screen(BOB);
+    assert!(!screen.is_ready);
+    assert!(screen.remaining_millis > 599_000, "the countdown began again: {}", screen.remaining_millis);
+}

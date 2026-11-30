@@ -75,6 +75,10 @@ impl ReadyTimer {
         }
     }
 
+    pub fn is_running(&self) -> bool {
+        self.running
+    }
+
     pub fn is_ready(&self, player: u128) -> bool {
         self.ready.contains(&player)
     }

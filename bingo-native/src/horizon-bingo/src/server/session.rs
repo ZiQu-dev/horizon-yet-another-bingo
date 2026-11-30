@@ -1047,8 +1047,10 @@ impl Session {
         if self.game.status() != GameStatus::Pregame {
             return;
         }
-        self.ready.set_ready(player, ready);
-        self.send_ready_updates(host);
+        // `ReadyController.onPacket(readySetV2)`: the same rules as the command; only a refusal is told to the player.
+        if let Err(line) = self.set_player_ready(host, player, ready) {
+            host.tell_line(player, &line);
+        }
     }
 
     /// The round options (`/bingo options`), for the lobby menu.
@@ -2553,11 +2555,6 @@ impl Session {
         if let Err(error) = teams.shuffle(&online, count, &mut self.rng) {
             return error;
         }
-        for &player in &online {
-            if self.teams.team_of(player) != teams.team_of(player) {
-                self.ready.set_ready(player, false);
-            }
-        }
         self.teams = teams;
         self.send_ready_updates(host);
         self.say(texts::shuffle_success())
@@ -2578,14 +2575,11 @@ impl Session {
         if self.game.status() != GameStatus::Pregame {
             return "Teams can be changed only before the game starts.".to_string();
         }
-        let before = self.teams.team_of(player);
+        // Changing teams keeps the ready flag (`ReadyController.onChangeTeam` only un-readies a player who left their team).
         if self.teams.join(player, team).is_err() {
             return self.say(texts::team_does_not_exist(team));
         }
-        if before != self.teams.team_of(player) {
-            self.ready.set_ready(player, false);
-            self.send_ready_updates(host);
-        }
+        self.send_ready_updates(host);
         host.play_sound(player, super::lobby_scene::SOUND_TEAM_CHANGED);
         let name = player_name(&*host, player);
         self.say(texts::joined_team(&name, team_name(team)))
@@ -2600,12 +2594,11 @@ impl Session {
             return "Only a player can become a spectator.".to_string();
         };
         let was_on_team = self.teams.team_of(player).is_some();
-        let was_spectator = self.teams.is_spectator(player);
         self.teams.spectate(player);
-        if was_on_team || !was_spectator {
+        if was_on_team {
             self.ready.set_ready(player, false);
-            self.send_ready_updates(host);
         }
+        self.send_ready_updates(host);
         "You are now a spectator.".to_string()
     }
 
@@ -2617,26 +2610,52 @@ impl Session {
         let Some(player) = player else {
             return "Only a player can ready up.".to_string();
         };
-        // As the original's `ReadyService.setReady`: a player on no team (a spectator too) cannot ready up.
-        if self.teams.team_of(player).is_none() {
-            return self.say(texts::ready_not_on_team("/join spectators"));
-        }
-        // A ready press starts a countdown that is not running, when the start rules hold; otherwise it is refused.
-        let players = host.players();
-        let online: Vec<u128> = players.iter().map(|p| p.uuid).collect();
-        let eligible = self.lobby_start_eligible(&players);
-        if !self.ready.start_on_ready(&online, eligible) {
-            return self.say(texts::ready_not_running());
-        }
         let ready = !self.ready.is_ready(player);
-        self.ready.set_ready(player, ready);
-        self.send_ready_updates(host);
-        let name = player_name(&*host, player);
-        self.say(if ready { texts::ready_true(&name) } else { texts::ready_false(&name) })
+        match self.set_player_ready(host, player, ready) {
+            Ok(()) => {
+                let name = player_name(&*host, player);
+                self.say(if ready { texts::ready_true(&name) } else { texts::ready_false(&name) })
+            }
+            Err(line) => self.say(line),
+        }
     }
 
-    /// Whether the lobby's start rules hold now: the teams plan, and no lockout warning stops the start.
+    /// `ReadyService.setReady` before the game: a player must be on a team or a spectator (or be alone), a ready press
+    /// starts a countdown that is not running when the start rules hold, and it is refused while none runs. An operator
+    /// who takes their ready back clears everyone's.
+    fn set_player_ready(&mut self, host: &mut dyn ServerHost, player: u128, ready: bool) -> Result<(), Line> {
+        let players = host.players();
+        let chosen = self.teams.team_of(player).is_some() || self.teams.is_spectator(player);
+        if !chosen && players.len() != 1 {
+            return Err(texts::ready_not_on_team("/join spectators"));
+        }
+        let online: Vec<u128> = players.iter().map(|p| p.uuid).collect();
+        if ready {
+            let eligible = self.lobby_start_eligible(&players);
+            self.ready.start_on_ready(&online, eligible);
+        }
+        if !self.ready.is_running() {
+            return Err(texts::ready_not_running());
+        }
+        self.ready.set_ready(player, ready);
+        if !ready && host.is_operator(player) {
+            for &other in &online {
+                self.ready.set_ready(other, false);
+            }
+        }
+        self.send_ready_updates(host);
+        Ok(())
+    }
+
+    /// Whether the lobby's countdown may run now (`ReadyService.isConditionSatisfied`): every player who is not a
+    /// spectator is on a team, the teams plan, and no lockout warning stops the start.
     fn lobby_start_eligible(&self, players: &[Player]) -> bool {
+        let waiting = players
+            .iter()
+            .any(|p| self.teams.team_of(p.uuid).is_none() && !self.teams.is_spectator(p.uuid));
+        if waiting {
+            return false;
+        }
         match self.plan_start(players, false) {
             Ok(teams) => self.lockout_warning(&teams).is_none(),
             Err(_) => false,
@@ -2814,6 +2833,8 @@ impl Session {
             return format!("The {what} can be changed only before the game starts.");
         }
         change(&mut self.rules);
+        // `ReadyController.onChangeOptions`: a change of the options resets the ready timer.
+        self.ready.clear();
         host.write_file(OPTIONS_FILE, &store::options_to_json(&self.rules));
         self.options_text()
     }

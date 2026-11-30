@@ -393,8 +393,8 @@ fn the_ready_timer_counts_ticks_and_starts_the_game_when_its_share_runs_out() {
     session.on_packet(&mut host, ALICE, "set_ready", &READY_V1);
     host.take();
 
-    // The first tick starts the timer. After ten ticks the screen has run 9 ticks (450 ms) of the length it has at a
-    // half ready share: 600 s * (1 - 1/2) = 300 s. So 300 000 - 450 = 299 550 ms remain.
+    // The ready press starts the timer (`ReadyService.setReady`). After ten ticks the screen has run 10 ticks (500 ms)
+    // of the length it has at a half ready share: 600 s * (1 - 1/2) = 300 s. So 300 000 - 500 = 299 500 ms remain.
     for _ in 0..10 {
         session.tick(&mut host);
     }
@@ -402,16 +402,16 @@ fn the_ready_timer_counts_ticks_and_starts_the_game_when_its_share_runs_out() {
     let bob_screen = ready_of(&only(&sent, BOB, "ready_timer_update_v2"));
     assert!(bob_screen.is_running && !bob_screen.is_ready);
     assert_eq!((bob_screen.ready_players, bob_screen.total_players), (1, 2));
-    assert_eq!(bob_screen.remaining_millis, 299_550);
+    assert_eq!(bob_screen.remaining_millis, 299_500);
     assert!(ready_of(&only(&sent, ALICE, "ready_timer_update_v2")).is_ready);
 
-    // The timer reaches zero on the 6001st tick (the first counted as the start), so the game starts then.
-    for _ in 10..6000 {
+    // The timer reaches zero on the 6000th tick, so the game starts then.
+    for _ in 10..5999 {
         session.tick(&mut host);
     }
-    assert!(run(&mut session, &mut host, None, "status").contains("Pregame"), "still 50 ms to go at tick 6000");
+    assert!(run(&mut session, &mut host, None, "status").contains("Pregame"), "still 50 ms to go at tick 5999");
     session.tick(&mut host);
-    assert!(run(&mut session, &mut host, None, "status").contains("Playing"), "started on tick 6001");
+    assert!(run(&mut session, &mut host, None, "status").contains("Playing"), "started on tick 6000");
 }
 
 #[test]
