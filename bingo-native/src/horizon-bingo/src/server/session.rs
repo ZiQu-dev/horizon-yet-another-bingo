@@ -2232,12 +2232,13 @@ impl Session {
             let none: &[usize] = &[];
             let found = self.progress.get(viewer).map_or(none, |progress| progress.found.as_slice());
             let item_id = |item: &str| host.item_numeric_id(item);
-            return objectives::card_from_objectives(viewer, &squares, found, &item_id, &objectives::Tags::new(), should_notify).ok();
+            let tiles = objectives::card_from_objectives(viewer, &squares, found, &item_id, &objectives::Tags::new(), should_notify).ok()?;
+            return Some(if self.rules.mode.lockout() { lock_tiles(tiles, viewer, &self.found_on(index)) } else { tiles });
         }
         let found = self.found_on(index);
         let item_id = |item: &str| host.item_numeric_id(item);
         let views = self.views_for(Some(viewer));
-        Some(wire::card_tiles_seen(viewer, card, &found, &views, &item_id, should_notify))
+        Some(wire::card_tiles_locked(viewer, card, &found, &views, &item_id, should_notify, self.rules.mode.lockout()))
     }
 
     /// Every square as `viewer` sees it (hidden-items mode, see `hidden_consume::tile_views`). `None` is a player on no
@@ -3047,6 +3048,31 @@ fn stalemate_end_reason(cause: EndCause) -> Line {
         EndCause::Lockout => texts::lockout_reason(),
         EndCause::ImpossibleGoal => texts::soft_locked_reason(),
     }
+}
+
+/// Lockout on a card of objective squares: the squares another team has and `viewer` has not are locked and name it.
+fn lock_tiles(
+    (path, payload): (&'static str, Vec<u8>),
+    viewer: &str,
+    found_by: &[(&str, &[usize])],
+) -> (&'static str, Vec<u8>) {
+    let Ok(mut packet) = crate::buf::decode(&payload, crate::update_card_tiles::CardTilesPacket::read) else {
+        return (path, payload);
+    };
+    for (index, tile) in &mut packet.tiles {
+        let square = *index as usize;
+        let others: Vec<String> = found_by
+            .iter()
+            .filter(|entry| entry.0 != viewer && entry.1.contains(&square))
+            .map(|entry| entry.0.to_string())
+            .collect();
+        if others.is_empty() || found_by.iter().any(|entry| entry.0 == viewer && entry.1.contains(&square)) {
+            continue;
+        }
+        tile.is_locked = true;
+        tile.team_keys = others;
+    }
+    (path, crate::buf::encode(|w| packet.write(w).expect("update_card_tiles: a tile fails to write")))
 }
 
 /// Frees the squares `team` owns among `lost` (lockout with inventory mode).
