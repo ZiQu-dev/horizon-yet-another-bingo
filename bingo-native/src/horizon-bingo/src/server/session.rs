@@ -57,6 +57,10 @@ const HISTORY_FILE: &str = "history.jsonl";
 const GAME_STATE_FILE: &str = "game-state.json";
 /// Format version of `game-state.json`.
 const GAME_STATE_VERSION: u64 = 1;
+/// Server ticks between two saves of a game in progress (5 s), so a restart loses little of the timer.
+const SAVE_INTERVAL_TICKS: u64 = 100;
+/// The key of `options.json` for the time limit, which is one of the original's saved options.
+const TIME_LIMIT_KEY: &str = "timeLimitSecs";
 /// Milliseconds per server tick, to count the ticks a card has been in play.
 const MS_PER_TICK: i64 = 50;
 /// The command that readies a player up, as the lobby's hint names it.
@@ -306,6 +310,10 @@ impl Session {
         self.loaded = true;
         if let Some(text) = host.read_file(OPTIONS_FILE) {
             self.rules = store::options_from_json(&text);
+            let limit = serde_json::from_str::<Value>(&text).ok().and_then(|value| value.get(TIME_LIMIT_KEY)?.as_i64());
+            if let Some(secs) = limit.and_then(|secs| i32::try_from(secs).ok()).filter(|secs| *secs >= 0) {
+                self.game.set_time_limit(Some(secs));
+            }
         }
         if let Some(text) = host.read_file(SETTINGS_FILE) {
             self.settings = store::settings_from_json(&text);
@@ -450,6 +458,30 @@ impl Session {
     fn save_playing(&self, host: &mut dyn ServerHost) {
         if self.game.status() == GameStatus::Playing {
             host.write_file(GAME_STATE_FILE, &self.snapshot_json());
+        }
+    }
+
+    /// Writes `options.json`: the round rules and the time limit. What a resume overrode for the round is written as it
+    /// was, so the override ends with the round.
+    fn save_options(&self, host: &mut dyn ServerHost) {
+        let mut rules = self.rules.clone();
+        if let Some((end_when, win_condition)) = self.resume_saved {
+            rules.end_when = end_when;
+            rules.win_condition = win_condition;
+        }
+        let mut text = store::options_to_json(&rules);
+        if let Some(secs) = self.game.time_limit_secs() {
+            let mut value: Value = serde_json::from_str(&text).expect("round options are JSON");
+            value[TIME_LIMIT_KEY] = json!(secs);
+            text = serde_json::to_string_pretty(&value).expect("a JSON value always serializes");
+        }
+        host.write_file(OPTIONS_FILE, &text);
+    }
+
+    /// The server is stopping: the game in progress is saved with its timer as it is now.
+    pub fn on_server_stopping(&mut self, host: &mut dyn ServerHost) {
+        if self.loaded {
+            self.save_playing(host);
         }
     }
 
@@ -1167,6 +1199,9 @@ impl Session {
         if self.game.status() == GameStatus::Playing && self.ticks % 10 == 0 {
             self.send_boss_bars(host);
         }
+        if self.ticks % SAVE_INTERVAL_TICKS == 0 {
+            self.save_playing(host);
+        }
         self.tick_maps(host);
     }
 
@@ -1553,7 +1588,7 @@ impl Session {
         };
         match answer {
             Ok(text) => {
-                host.write_file(OPTIONS_FILE, &store::options_to_json(&self.rules));
+                self.save_options(host);
                 text
             }
             Err(error) => error,
@@ -1791,8 +1826,6 @@ impl Session {
         self.team_card = self.teams.teams().into_iter().map(|key| (key.to_string(), 0)).collect();
         self.completions.clear();
         self.finished.clear();
-        // The game starts: the first save of it. Scoring, joins and the time limit save again from here on.
-        self.save_playing(host);
         self.progress = self.teams.teams().into_iter().map(|key| (key.to_string(), TeamProgress::default())).collect();
         self.captures.clear();
         self.persistent.clear();
@@ -1822,6 +1855,8 @@ impl Session {
         for player in &players {
             self.send_round(host, player.uuid);
         }
+        // The game starts: the first save of it, once the round's state is whole.
+        self.save_playing(host);
     }
 
     /// What a player gets to see the game: every team with online members, the tiles of their own team (none for a
@@ -2669,6 +2704,7 @@ impl Session {
                 "Time limit turned off".to_string()
             }
         };
+        self.save_options(host);
         self.save_playing(host);
         answer
     }
@@ -2814,7 +2850,7 @@ impl Session {
             return format!("The {what} can be changed only before the game starts.");
         }
         change(&mut self.rules);
-        host.write_file(OPTIONS_FILE, &store::options_to_json(&self.rules));
+        self.save_options(host);
         self.options_text()
     }
 

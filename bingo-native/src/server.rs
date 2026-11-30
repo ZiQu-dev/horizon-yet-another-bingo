@@ -217,6 +217,10 @@ pub fn server_about_to_start() {
     super::lobby_scene::server_about_to_start();
     LOBBY_TO_OPEN.store(true, Ordering::Relaxed);
     LOBBY_FILES_DONE.store(false, Ordering::Relaxed);
+    COMMANDS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
     CHAT_VOTES
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -1067,6 +1071,13 @@ pub fn player_logged_in(host: &mut dyn mod_api::ServerHost, uuid: u128, name: &s
     };
     guarded("player logged in", || {
         with_session(|s| s.on_join(&mut ServerAdapter { host: &mut *host }, &player))
+    });
+}
+
+/// The server begins to stop, its worlds still open: the game in progress is saved.
+pub fn server_stopping(host: &mut dyn mod_api::ServerHost) {
+    guarded("server stopping", || {
+        with_session(|s| s.on_server_stopping(&mut ServerAdapter { host: &mut *host }))
     });
 }
 
