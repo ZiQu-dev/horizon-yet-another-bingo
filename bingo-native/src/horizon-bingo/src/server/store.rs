@@ -34,6 +34,7 @@ pub fn options_to_json(o: &Options) -> String {
         Mode::Standard => "standard",
         Mode::Inventory => "inventory",
         Mode::Lockout => "lockout",
+        Mode::LockoutInventory => "lockout_inventory",
     };
     let mut value = json!({
         "goal": { "type": goal_type, "n": goal_n },
@@ -180,6 +181,7 @@ fn mode_from(v: &Value) -> Option<Mode> {
         "standard" => Some(Mode::Standard),
         "inventory" => Some(Mode::Inventory),
         "lockout" => Some(Mode::Lockout),
+        "lockout_inventory" => Some(Mode::LockoutInventory),
         _ => None,
     }
 }

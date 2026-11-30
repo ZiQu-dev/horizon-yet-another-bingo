@@ -336,10 +336,10 @@ fn header(facts: &Facts) -> Vec<Row> {
 /// The mode's icons in the original's order (`formatGameModeIcons`), plus `☒` for replaced goals.
 fn mode_icons(facts: &Facts) -> Vec<&'static str> {
     let mut icons = Vec::new();
-    if facts.mode == Mode::Lockout {
+    if facts.mode.lockout() {
         icons.push(ICON_LOCKOUT);
     }
-    if facts.mode == Mode::Inventory {
+    if facts.mode.inventory() {
         icons.push(ICON_INVENTORY);
     }
     if facts.hidden_items {

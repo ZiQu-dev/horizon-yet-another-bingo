@@ -555,8 +555,9 @@ impl Session {
             let Some(card) = self.cards.get(index) else { return };
             let progress = self.progress.entry(team.clone()).or_default();
             let (mut gained, lost) = scoring::score_inventory_mode(card, progress, held, self.rules.mode);
-            if self.rules.mode == Mode::Lockout {
+            if self.rules.mode.lockout() {
                 let Some(owners) = self.owners.get_mut(index) else { return };
+                release_lockout(owners, &team, &lost);
                 let claimed = scoring::claim_lockout(owners, &team, &gained);
                 for index in gained.iter().filter(|index| !claimed.contains(index)) {
                     progress.found.retain(|found| found != index);
@@ -577,6 +578,7 @@ impl Session {
             return;
         }
 
+        let lost_any = !lost.is_empty();
         let finder = player_name(host, player);
         self.queue_consume(host, &finder, held, &items);
         self.send_tiles_after_find(host, &team);
@@ -593,6 +595,26 @@ impl Session {
         self.check_goals(host);
         self.announce_leader(host, &standing);
         self.save_playing(host);
+        if lost_any && self.rules.mode == Mode::LockoutInventory {
+            self.rescore_others(host, &team);
+        }
+    }
+
+    /// Lockout with inventory mode: a square its owner let go belongs to whoever else holds it, so the other teams'
+    /// players are scored again from what they hold (the original gives it to the oldest hold among them).
+    fn rescore_others(&mut self, host: &mut dyn ServerHost, team: &str) {
+        let others: Vec<(u128, HashMap<String, u32>)> = host
+            .players()
+            .iter()
+            .filter(|player| self.teams.team_of(player.uuid).is_some_and(|own| own != team))
+            .filter_map(|player| self.held.get(&player.uuid).map(|held| (player.uuid, held.clone())))
+            .collect();
+        for (player, held) in others {
+            if self.game.status() != GameStatus::Playing {
+                break;
+            }
+            self.on_inventory(host, player, &held);
+        }
     }
 
     /// A chat line about a find, for the players who keep `itemMessages` on (the default). It is one broadcast when
@@ -1260,7 +1282,7 @@ impl Session {
                 flash_since: self.flashes.flash_since(key, index),
             })
             .collect();
-        Some(map_items::card_view(Some(color), &views, &squares, self.rules.mode == Mode::Lockout))
+        Some(map_items::card_view(Some(color), &views, &squares, self.rules.mode.lockout()))
     }
 
     /// The preview card as the lobby shows it: the card the round will play (same seed), with every square as a player
@@ -1348,13 +1370,19 @@ impl Session {
                 },
                 "mode",
             ),
-            Command::ModeOff(mode) => self.set_rule(
+            Command::ModeOn(mode) => self.set_rule(
                 host,
                 |rules| {
-                    if rules.mode == mode {
-                        rules.mode = Mode::Standard;
+                    rules.mode = rules.mode.toggled(mode, true);
+                    if mode == Mode::Inventory {
+                        rules.hidden_consume.consume_items = false;
                     }
                 },
+                "mode",
+            ),
+            Command::ModeOff(mode) => self.set_rule(
+                host,
+                |rules| rules.mode = rules.mode.toggled(mode, false),
                 "mode",
             ),
             Command::CardMode(mode, on) => self.set_rule(
@@ -1362,8 +1390,8 @@ impl Session {
                 |rules| {
                     rules.hidden_consume.set(mode, on);
                     // Turning consume items on leaves inventory mode, which it excludes.
-                    if on && mode == CardMode::ConsumeItems && rules.mode == Mode::Inventory {
-                        rules.mode = Mode::Standard;
+                    if on && mode == CardMode::ConsumeItems {
+                        rules.mode = rules.mode.toggled(Mode::Inventory, false);
                     }
                 },
                 "card mode",
@@ -1649,7 +1677,7 @@ impl Session {
     /// `ignore_warnings`.
     fn lockout_warning(&self, teams: &Teams) -> Option<String> {
         let Goal::Lines(_) = self.rules.goal else { return None };
-        let risky = self.rules.mode == Mode::Lockout
+        let risky = self.rules.mode.lockout()
             && self.rules.stalemate != StalemateBehavior::Nothing
             && teams.teams().len() > 1;
         risky.then(|| texts::lockout_with_lines_goal(&goal_text(self.rules.goal)))
@@ -2250,7 +2278,7 @@ impl Session {
         let standing = self.standing(team);
         let before: Vec<usize> = self.progress.get(team).map(|progress| progress.found.clone()).unwrap_or_default();
         let mut found = before.clone();
-        let inventory_mode = self.rules.mode == Mode::Inventory;
+        let inventory_mode = self.rules.mode.inventory();
         let tags = objectives::Tags::new();
         if self.objective_runtime.len() <= index {
             self.objective_runtime.resize_with(index + 1, Runtime::default);
@@ -2261,8 +2289,10 @@ impl Session {
             let runtime = &mut self.objective_runtime[index];
             objectives::update_team(&squares, &mut found, &members, &ctx, runtime, inventory_mode)
         };
-        let claimed: Vec<usize> = if self.rules.mode == Mode::Lockout {
+        let claimed: Vec<usize> = if self.rules.mode.lockout() {
             let Some(owners) = self.owners.get_mut(index) else { return };
+            let dropped: Vec<usize> = before.iter().filter(|square| !found.contains(square)).copied().collect();
+            release_lockout(owners, team, &dropped);
             scoring::claim_lockout(owners, team, &newly)
         } else {
             newly.clone()
@@ -2327,7 +2357,7 @@ impl Session {
             .iter()
             .map(|(item, &count)| HeldStack { item: item.clone(), count, bingo_ignore: false, nested: Vec::new() })
             .collect();
-        let inventory = self.rules.mode == Mode::Inventory;
+        let inventory = self.rules.mode.inventory();
         for item in items {
             for (taken, count) in hidden_consume::consume_on_score(&mut stacks, item, 1, self.rules.hidden_consume, inventory, true) {
                 host.command(&format!("clear {name} {taken} {count}"));
@@ -2829,6 +2859,7 @@ impl Session {
             Mode::Standard => "standard",
             Mode::Inventory => "inventory",
             Mode::Lockout => "lockout",
+            Mode::LockoutInventory => "lockout, inventory",
         };
         let end = match self.rules.end_when {
             EndWhen::Never => "never".to_string(),
@@ -3015,6 +3046,15 @@ fn stalemate_end_reason(cause: EndCause) -> Line {
         EndCause::Stalemate => texts::stalemate_reason(),
         EndCause::Lockout => texts::lockout_reason(),
         EndCause::ImpossibleGoal => texts::soft_locked_reason(),
+    }
+}
+
+/// Frees the squares `team` owns among `lost` (lockout with inventory mode).
+fn release_lockout(owners: &mut HashMap<usize, String>, team: &str, lost: &[usize]) {
+    for square in lost {
+        if owners.get(square).is_some_and(|owner| owner == team) {
+            owners.remove(square);
+        }
     }
 }
 

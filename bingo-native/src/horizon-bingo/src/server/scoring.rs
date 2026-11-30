@@ -146,7 +146,7 @@ pub fn score_inventory_mode(
 ) -> (Vec<usize>, Vec<usize>) {
     match mode {
         Mode::Standard | Mode::Lockout => (score_inventory(card, progress, held), Vec::new()),
-        Mode::Inventory => {
+        Mode::Inventory | Mode::LockoutInventory => {
             let mut lost = Vec::new();
             progress.found.retain(|&index| {
                 let keep = square_held(card, index, held);

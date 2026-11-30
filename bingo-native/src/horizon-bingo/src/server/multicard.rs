@@ -552,7 +552,7 @@ pub fn stalemate_reason(
         owners.contains_key(&square) || on_card.iter().any(|&t| teams[t].progress.found.contains(&square))
     };
     let squares = card.squares.len();
-    if rules.mode == Mode::Lockout && (0..squares).all(|s| claimed(s)) {
+    if rules.mode.lockout() && (0..squares).all(|s| claimed(s)) {
         return Some(match leader {
             Some(l) => StalemateReason::WinByLockout(teams[l].key.clone()),
             None => StalemateReason::Lockout,
@@ -592,7 +592,7 @@ pub fn stalemate_reason(
         Goal::Items(n) => i64::from(possible_items(t)) >= i64::from(n),
         Goal::FullCard => i64::from(possible_items(t)) >= CARD_SQUARES as i64,
     };
-    let impossible = if is_full_card(goal) && rules.mode == Mode::Lockout && on_card.len() > 1 {
+    let impossible = if is_full_card(goal) && rules.mode.lockout() && on_card.len() > 1 {
         false
     } else {
         let required = match rules.end_when {

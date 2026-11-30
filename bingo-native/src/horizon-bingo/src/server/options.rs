@@ -31,12 +31,41 @@ pub enum EndWhen {
 }
 
 /// Card mode: `Standard` (an item found stays found), `Inventory` (a square counts only while the item is held),
-/// `Lockout` (an item found by one team is lost to the others).
+/// `Lockout` (an item found by one team is lost to the others), or both of the last two (`LockoutInventory`: the
+/// original's two flags are independent, so a square is locked only while its owner holds it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Standard,
     Inventory,
     Lockout,
+    LockoutInventory,
+}
+
+impl Mode {
+    pub fn of(lockout: bool, inventory: bool) -> Self {
+        match (lockout, inventory) {
+            (false, false) => Mode::Standard,
+            (true, false) => Mode::Lockout,
+            (false, true) => Mode::Inventory,
+            (true, true) => Mode::LockoutInventory,
+        }
+    }
+
+    pub fn lockout(self) -> bool {
+        matches!(self, Mode::Lockout | Mode::LockoutInventory)
+    }
+
+    pub fn inventory(self) -> bool {
+        matches!(self, Mode::Inventory | Mode::LockoutInventory)
+    }
+
+    /// This mode with the flags of `mode` switched on (`on`) or off; the other flag stays.
+    pub fn toggled(self, mode: Mode, on: bool) -> Self {
+        Mode::of(
+            if mode.lockout() { on } else { self.lockout() },
+            if mode.inventory() { on } else { self.inventory() },
+        )
+    }
 }
 
 /// A yes/no round setting with a command.
