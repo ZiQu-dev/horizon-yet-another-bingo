@@ -11,7 +11,7 @@ use mod_api::{
     CommandArgumentValue, CommandInvocation, CommandSource, ConfigPath, DrawContext, Flow, GuiLayerPostEvent,
     GuiLayerPreEvent, Hooks, IPayloadContext, IPayloadHandler, KeyRegistration, MenuClickedEvent, MenuClosedEvent,
     PayloadBytes, PayloadHandleError, PayloadId, PlayerInventoryChangedEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
-    PlayerAdvancementDoneEvent, PlayerRespawnedEvent, RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ScreenKeyPressedPreEvent,
+    ItemTossEvent, LivingDropsEvent, PlayerAdvancementDoneEvent, PlayerRespawnedEvent, RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerAboutToStartEvent, ServerChatEvent, ServerHost, ServerTickEvent,
     EntityRef, HostSide, RightClickBlockEvent, HudMode, Identifier, ItemKey, LevelsResetEvent, SoundPlay, Text,
@@ -879,6 +879,17 @@ impl Hooks for Mod {
 
     fn player_inventory_changed(&self, host: &mut dyn ServerHost, event: &mut PlayerInventoryChangedEvent<'_>) {
         server::player_inventory_changed(host, event.player, event.stacks);
+    }
+
+    fn item_toss(&self, host: &mut dyn ServerHost, event: &mut ItemTossEvent) -> Flow {
+        if server::tossed_item_vanishes(&*host, event.item) { Flow::Cancel } else { Flow::Continue }
+    }
+
+    fn living_drops(&self, _host: &mut dyn ServerHost, event: &mut LivingDropsEvent<'_>) -> Flow {
+        if event.player.is_some() {
+            server::remove_vanishing_drops(event.drops);
+        }
+        Flow::Continue
     }
 
     fn player_respawned(&self, host: &mut dyn ServerHost, event: &mut PlayerRespawnedEvent<'_>) {

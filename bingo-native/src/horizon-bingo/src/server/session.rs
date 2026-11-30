@@ -207,6 +207,8 @@ pub struct Session {
     /// Players the night vision controller has given the effect and not taken it back from. Not saved: after a restart a
     /// player keeps the effect they have until the controller next checks them.
     night_vision: BTreeSet<u128>,
+    /// The tick the round's players were last reset and equipped at.
+    round_began: u64,
     /// The tick each team's score last changed at, for the tie announcement (the original's `scoreUpdatedAt`).
     score_updated: BTreeMap<String, u64>,
 }
@@ -294,6 +296,7 @@ impl Session {
             hud: HashSet::new(),
             joined_at: HashMap::new(),
             night_vision: BTreeSet::new(),
+            round_began: 0,
             score_updated: BTreeMap::new(),
             options,
         }
@@ -1086,6 +1089,7 @@ impl Session {
         self.tick_world(host);
         self.tick_game(host);
         self.tick_night_vision(host);
+        self.tick_elytra(host);
     }
 
     /// The engine's `levels_reset` hook: the vanilla worlds are new, so the players go into the new overworld and the
@@ -1802,6 +1806,7 @@ impl Session {
         self.finished.clear();
         // The game starts: the first save of it. Scoring, joins and the time limit save again from here on.
         self.save_playing(host);
+        self.round_began = self.ticks;
         self.progress = self.teams.teams().into_iter().map(|key| (key.to_string(), TeamProgress::default())).collect();
         self.captures.clear();
         self.persistent.clear();
@@ -1821,9 +1826,6 @@ impl Session {
             self.reset_player(host, player.uuid, &player.name);
             if self.teams.team_of(player.uuid).is_some() {
                 host.command(&format!("gamemode survival {}", player.name));
-                if self.rules.elytra {
-                    host.command(&format!("give {} elytra", player.name));
-                }
                 self.equip_player(host, &player.name);
             } else {
                 host.command(&format!("gamemode spectator {}", player.name));

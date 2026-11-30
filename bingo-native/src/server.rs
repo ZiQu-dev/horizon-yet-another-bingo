@@ -113,6 +113,11 @@ const USAGES: [(&str, &str); 53] = [
     ("ready", "ready"),
     ("spectator", "spectator"),
 ];
+/// The chest in `player_inventory_slots`' numbers.
+const CHEST_SLOT: u32 = 38;
+/// The custom data keys of the mod's items that never score, and of those that never lie on the ground.
+const IGNORE_TAG: &str = "bingo_ignore";
+const VANISH_TAG: &str = "bingo_vanish";
 /// The most console commands queued for the next server tick; more are dropped and logged.
 const COMMAND_QUEUE_MAX: usize = 2048;
 
@@ -371,6 +376,16 @@ impl ServerHost for ServerAdapter<'_> {
             .player(player)?
             .stat(&*self.host, kind, key)
             .map(i64::from)
+    }
+
+    fn tagged_items(&self, player: u128, tag: &str) -> Option<u32> {
+        let slots = self.host.player(player)?.inventory_slots(&*self.host)?;
+        Some(slots.iter().filter(|(_, stack)| carries_tag(stack, tag)).map(|(_, stack)| stack.count()).sum())
+    }
+
+    fn chest_slot_empty(&self, player: u128) -> Option<bool> {
+        let slots = self.host.player(player)?.inventory_slots(&*self.host)?;
+        Some(slots.iter().all(|(slot, _)| *slot != CHEST_SLOT))
     }
 
     fn reset_stats(&mut self, player: u128) {
@@ -1093,6 +1108,20 @@ pub fn player_logged_out(host: &mut dyn mod_api::ServerHost, uuid: u128) {
     });
 }
 
+/// Whether a tossed item is one of the mod's that vanish when dropped (`LivingEntityMixin.dropPlayerItem`). The
+/// elytra mode gives its items again on the next tick.
+pub fn tossed_item_vanishes(host: &dyn mod_api::ServerHost, item: mod_api::ItemEntityRef) -> bool {
+    guarded("item toss", || {
+        host.item_entity_stack(item).is_some_and(|stack| carries_tag(&stack, VANISH_TAG))
+    })
+    .unwrap_or(false)
+}
+
+/// Takes the mod's vanishing items out of what a dying player drops.
+pub fn remove_vanishing_drops(drops: &mut Vec<mod_api::ItemDrop>) {
+    drops.retain(|drop| !carries_tag(&drop.stack, VANISH_TAG));
+}
+
 /// A player came back after a death.
 pub fn player_respawned(host: &mut dyn mod_api::ServerHost, uuid: u128) {
     guarded("player respawned", || {
@@ -1110,6 +1139,10 @@ pub fn player_inventory_changed(
         let names = item_key_names(&*host);
         let mut held: HashMap<String, u32> = HashMap::new();
         for stack in stacks.iter().flatten() {
+            // The mode's own items (the elytra and its rockets) never score.
+            if carries_tag(stack, IGNORE_TAG) {
+                continue;
+            }
             let Some(name) = names.get(&stack.item()) else {
                 continue;
             };

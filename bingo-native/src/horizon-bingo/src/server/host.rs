@@ -82,6 +82,15 @@ pub trait ServerHost {
     fn stat_value(&self, _player: u128, _stat_type: &str, _stat_name: Option<&str>) -> Option<i64> {
         None
     }
+    /// How many items a player carries (armour and off hand too) in stacks whose custom data has the key `tag`. `None`
+    /// when the host cannot read the inventory, which is the default.
+    fn tagged_items(&self, _player: u128, _tag: &str) -> Option<u32> {
+        None
+    }
+    /// Whether a player wears nothing on the chest. `None` when the host cannot tell, which is the default.
+    fn chest_slot_empty(&self, _player: u128) -> Option<bool> {
+        None
+    }
     /// Sets every statistic of a player back to 0 (the original resets them with each round). The default does nothing.
     fn reset_stats(&mut self, _player: u128) {}
     /// Forgets what the host remembers about a player's advancements, as they are revoked. The default does nothing.

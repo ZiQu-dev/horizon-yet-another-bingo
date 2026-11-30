@@ -2,6 +2,15 @@
 //! inventory and progress, and what they are given.
 use super::*;
 
+/// The custom data of the elytra mode's items (`ElytraService`, with the tags of `Constants.kt`): they vanish when
+/// dropped or on death, never score, and the mode gives them again. The last key tells the two apart.
+const ELYTRA_DATA: &str = "custom_data={bingo_vanish:1b,bingo_keep:1b,bingo_ignore:1b,bingo_elytra:1b}";
+const ROCKET_DATA: &str = "custom_data={bingo_vanish:1b,bingo_keep:1b,bingo_ignore:1b,bingo_rocket:1b}";
+const ELYTRA_TAG: &str = "bingo_elytra";
+const ROCKET_TAG: &str = "bingo_rocket";
+/// The rockets a player with the elytra mode always holds.
+const ROCKETS: u32 = 2;
+
 impl Session {
     /// A player starts clean (`PlayerController.respawnPlayer`): no items, no effects, full health and hunger, no
     /// experience, no advancements and no statistics. The original does this on the way into a game and back into the
@@ -34,6 +43,39 @@ impl Session {
         host.command(&format!("recipe give {name} *"));
         for command in self.rules.kit.give_commands(name) {
             host.command(&command);
+        }
+    }
+
+    /// The elytra mode, on every tick of play (`PlayerController.onGameTick`, `ElytraService.giveElytra`): each team
+    /// player who is not watching has an unbreakable elytra, on the chest when that is free, and two plain rockets. A
+    /// host that cannot read inventories gets nothing, rather than a new elytra on every tick.
+    pub(super) fn tick_elytra(&mut self, host: &mut dyn ServerHost) {
+        // The round's own `clear` runs after the tick that queued it: what is held now is still the old inventory.
+        if self.game.status() != GameStatus::Playing || !self.rules.elytra || self.ticks <= self.round_began + 1 {
+            return;
+        }
+        for player in host.players() {
+            if self.teams.team_of(player.uuid).is_none() {
+                continue;
+            }
+            let watching = host
+                .world_port()
+                .is_some_and(|port| port.player_mode(player.uuid) == Some(world_reset::Mode::Spectator));
+            if watching {
+                continue;
+            }
+            let name = &player.name;
+            if host.tagged_items(player.uuid, ELYTRA_TAG) == Some(0) {
+                let item = format!("minecraft:elytra[unbreakable={{}},{ELYTRA_DATA}]");
+                if host.chest_slot_empty(player.uuid) == Some(false) {
+                    host.command(&format!("give {name} {item}"));
+                } else {
+                    host.command(&format!("item replace entity {name} armor.chest with {item}"));
+                }
+            }
+            if let Some(rockets) = host.tagged_items(player.uuid, ROCKET_TAG).filter(|&count| count < ROCKETS) {
+                host.command(&format!("give {name} minecraft:firework_rocket[{ROCKET_DATA}] {}", ROCKETS - rockets));
+            }
         }
     }
 
