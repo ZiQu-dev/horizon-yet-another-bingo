@@ -574,6 +574,7 @@ impl Session {
         if items.is_empty() && lost.is_empty() {
             if newly_seen && self.rules.hidden_consume.hidden_items {
                 self.send_tiles_after_find(host, &team);
+                self.save_playing(host);
             }
             return;
         }
@@ -2302,6 +2303,7 @@ impl Session {
         if found == before {
             if newly_seen && self.rules.hidden_consume.hidden_items {
                 self.send_tiles_after_find(host, team);
+                self.save_playing(host);
             }
             return;
         }

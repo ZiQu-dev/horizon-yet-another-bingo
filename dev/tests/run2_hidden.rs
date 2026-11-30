@@ -344,3 +344,17 @@ fn consume_takes_every_item_of_an_objective_square() {
     }
     assert!(host.clears().is_empty(), "{:?}", host.commands);
 }
+
+#[test]
+fn a_square_seen_without_being_scored_survives_a_restart() {
+    // Seeing the copper boots reveals the all-of square without scoring it.
+    let (mut host, mut running) = objective_start(rules(true, false));
+    running.on_inventory(&mut host, ALICE, &held(&ARMOR[..1]));
+    let saved = &host.files["game-state.json"];
+    let mut again = FakeHost { online: vec![player(ALICE, "Alice")], ..FakeHost::default() };
+    again.files.insert("game-state.json".to_string(), saved.clone());
+    let mut restarted = session(Options::default());
+    restarted.on_join(&mut again, &player(ALICE, "Alice"));
+    let red = again.card(ALICE, RED).expect("red");
+    assert!(shown(&red, "minecraft:copper_boots").is_some(), "{} hidden", hidden_count(&red));
+}
