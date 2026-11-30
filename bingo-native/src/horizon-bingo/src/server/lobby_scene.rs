@@ -194,6 +194,8 @@ pub struct PanelState {
     /// Players online and the most the server takes.
     pub players: usize,
     pub max_players: u32,
+    /// The best time of these rules in the history, in milliseconds, `None` when there is none.
+    pub best_time_ms: Option<i64>,
 }
 
 impl Default for PanelState {
@@ -209,6 +211,7 @@ impl Default for PanelState {
             consume_items: false,
             players: 0,
             max_players: 8,
+            best_time_ms: None,
         }
     }
 }
@@ -362,6 +365,16 @@ pub fn panel_command(action: PanelAction, state: &PanelState) -> Option<String> 
         PanelAction::Mode(PanelMode::Inventory) => Some(format!("mode inventory {}", on_off(state.mode == Mode::Inventory))),
         PanelAction::Mode(PanelMode::HiddenItems) => Some(format!("mode hidden_items {}", on_off(state.hidden_items))),
         PanelAction::Mode(PanelMode::ConsumeItems) => Some(format!("mode consume_items {}", on_off(state.consume_items))),
+    }
+}
+
+/// The line a panel click runs when the clicker sneaks: a sneaking START lets the players on no team watch (the
+/// original's `allowSpectators = player.isSneaking`). Every other line is the same sneaking or not.
+pub fn sneaking_line(line: String, sneaking: bool) -> String {
+    if sneaking && line == "start" {
+        "start allow_spectators".to_owned()
+    } else {
+        line
     }
 }
 
@@ -585,7 +598,10 @@ fn tile_label(tile: Tile, state: &PanelState, ink: &str) -> String {
         Tile::BestTime => translated(
             "bingo.stats.best_time",
             "Best time: %s",
-            &[translated("bingo.stats.best_time.not_set", "[Not Set]", &[], Some("gray"))],
+            &[match state.best_time_ms {
+                Some(millis) => colored(&texts::clock_text(millis), "green"),
+                None => translated("bingo.stats.best_time.not_set", "[Not Set]", &[], Some("gray")),
+            }],
             Some(TEXT_HEADER),
         ),
         Tile::Players => translated(

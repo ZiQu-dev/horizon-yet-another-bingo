@@ -5,7 +5,6 @@ use super::{MOD_ID, guarded, log};
 use horizon_bingo::lobby_world;
 use horizon_bingo::server::chat;
 use horizon_bingo::server::commands::{Command, chat_shortcut, parse, requires_op};
-use horizon_bingo::server::difficulty;
 use horizon_bingo::server::game::GameOptions;
 use horizon_bingo::server::host::ServerHost;
 use horizon_bingo::server::lobby_scene;
@@ -1273,21 +1272,7 @@ fn open_lobby_page(host: &mut dyn mod_api::ServerHost, uuid: u128, page: Page) {
 
 /// What the lobby panel's live tiles show now: the rules the tiles read, and the players online out of `max_players`.
 pub(crate) fn panel_state(players: usize, max_players: u32) -> lobby_scene::PanelState {
-    with_session(|s| {
-        let rules = s.rules();
-        lobby_scene::PanelState {
-            auto_shuffle: rules.team_auto_shuffle,
-            teams: rules.team_count,
-            goal: rules.goal,
-            time_limit: s.time_limit_minutes(),
-            difficulty: difficulty::PRESETS.iter().position(|(_, counts)| *counts == rules.tier_counts),
-            mode: rules.mode,
-            hidden_items: rules.hidden_consume.hidden_items,
-            consume_items: rules.hidden_consume.consume_items,
-            players,
-            max_players,
-        }
-    })
+    with_session(|s| s.panel_state(players, max_players))
 }
 
 /// A click on a slot of the menu's root page from the lobby panel (start, reroll, auto shuffle, the team count, shuffle,

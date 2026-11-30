@@ -1,0 +1,235 @@
+//! The lobby's root panel played as a player plays it: a right click on a tile's place on the wall
+//! (`lobby_scene::click_at`), the outcome the adapter works out from it (`panel_command` or the tile's chest slot, both
+//! through the menu's operator gate), the command run by the session, the rules after it and the next game. Expected
+//! values are the original's (`menu/MenuPage.kt` and the files it registers).
+use std::collections::HashMap;
+
+use horizon_bingo::server::game::GameOptions;
+use horizon_bingo::server::host::ServerHost;
+use horizon_bingo::server::lobby_scene::{self, Click, PanelState, Tile};
+use horizon_bingo::server::menu::{self, Outcome, Page, View};
+use horizon_bingo::server::ready::ReadyOptions;
+use horizon_bingo::server::session::{Session, SessionOptions};
+use horizon_bingo::server::texts::Line;
+use horizon_bingo::server::types::Player;
+use serde_json::Value;
+
+const ALICE: u128 = 1;
+const BOB: u128 = 2;
+
+#[derive(Default)]
+struct FakeHost {
+    online: Vec<Player>,
+    commands: Vec<String>,
+    titles: Vec<(u128, String)>,
+    files: HashMap<String, String>,
+    now: i64,
+}
+
+impl ServerHost for FakeHost {
+    fn send(&mut self, _player: u128, _path: &str, _payload: Vec<u8>) {}
+    fn tell(&mut self, _player: u128, _line: &str) {}
+    fn broadcast(&mut self, _line: &str) {}
+    fn players(&self) -> Vec<Player> {
+        self.online.clone()
+    }
+    fn item_numeric_id(&self, item: &str) -> Option<i32> {
+        Some(item.len() as i32)
+    }
+    fn command(&mut self, line: &str) {
+        self.commands.push(line.to_string());
+    }
+    fn title(&mut self, player: u128, title: &Line, _subtitle: &Line) {
+        self.titles.push((player, title.render()));
+    }
+    fn read_file(&mut self, name: &str) -> Option<String> {
+        self.files.get(name).cloned()
+    }
+    fn write_file(&mut self, name: &str, content: &str) {
+        self.files.insert(name.to_string(), content.to_string());
+    }
+    fn append_line(&mut self, name: &str, line: &str) {
+        let file = self.files.entry(name.to_string()).or_default();
+        file.push_str(line);
+        file.push('\n');
+    }
+    fn now_ms(&self) -> i64 {
+        self.now
+    }
+}
+
+/// A lobby with its players, each already joined to the server.
+struct World {
+    host: FakeHost,
+    session: Session,
+}
+
+/// What a click led to, as the clicker sees it.
+#[derive(Debug, PartialEq)]
+enum Seen {
+    /// Nothing happened.
+    Nothing,
+    /// A refusal told to the clicker.
+    Told(String),
+    /// A chest page opened (a page link, a prompt or the start's warnings).
+    Page(Page),
+    /// The command that ran and the reply it gave.
+    Ran(String, String),
+}
+
+impl World {
+    fn new(players: &[(u128, &str)]) -> Self {
+        let options = SessionOptions {
+            seed: 7,
+            game: GameOptions { countdown_secs: 0, time_limit_secs: None },
+            ready: ReadyOptions::default(),
+            spread: None,
+            ..SessionOptions::default()
+        };
+        let mut world = World { host: FakeHost::default(), session: Session::new(options) };
+        for &(uuid, name) in players {
+            world.add(uuid, name);
+        }
+        world
+    }
+
+    fn add(&mut self, uuid: u128, name: &str) {
+        let player = Player { uuid, name: name.to_string() };
+        self.host.online.push(player.clone());
+        self.session.on_join(&mut self.host, &player);
+    }
+
+    fn panel(&self) -> PanelState {
+        self.session.panel_state(self.host.online.len(), 20)
+    }
+
+    /// A right click in the middle of `tile`, on the wall behind it, as the adapter handles it.
+    fn click(&mut self, who: u128, operator: bool, tile: Tile) -> Seen {
+        self.click_sneaking(who, operator, tile, false)
+    }
+
+    fn click_sneaking(&mut self, who: u128, operator: bool, tile: Tile, sneaking: bool) -> Seen {
+        let (_, [x0, y0, x1, y1]) = lobby_scene::TILES.iter().find(|(t, _)| *t == tile).unwrap();
+        let (x, y) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let pos = [x.floor() as i32, y.floor() as i32, -6];
+        let click = lobby_scene::click_at(pos, [x, y, -5.0]).expect("the panel's wall");
+        let state = self.panel();
+        let rules = self.session.rules().clone();
+        let view = View { rules: &rules, pregame: self.session.is_pregame(), operator };
+        let outcome = match click {
+            Click::Nothing => Outcome::Nothing,
+            Click::Join(team) => Outcome::Run(format!("join {team}")),
+            Click::Open(page) => return Seen::Page(match page {
+                lobby_scene::PanelPage::Features => Page::Features,
+                lobby_scene::PanelPage::Goal => Page::Goal,
+                lobby_scene::PanelPage::Items => Page::Items,
+            }),
+            Click::Panel(action) => match lobby_scene::panel_command(action, &state) {
+                Some(line) => menu::gate_command(line, &view),
+                None => Outcome::Nothing,
+            },
+            slot => {
+                let slot = lobby_scene::root_slot(slot).expect("a slot tile");
+                menu::click(&Page::Root, slot, &view)
+            }
+        };
+        let outcome = match outcome {
+            Outcome::Run(line) => Outcome::Run(lobby_scene::sneaking_line(line, sneaking)),
+            other => other,
+        };
+        self.carry_out(who, outcome)
+    }
+
+    fn carry_out(&mut self, who: u128, outcome: Outcome) -> Seen {
+        match outcome {
+            Outcome::Nothing | Outcome::Close => Seen::Nothing,
+            Outcome::Tell(text) => Seen::Told(text),
+            Outcome::Show(page) => Seen::Page(page),
+            Outcome::Run(line) => {
+                let reply = self.session.command(&mut self.host, Some(who), &line);
+                if menu::start_refused(&line, &reply) {
+                    Seen::Page(Page::Warnings(reply))
+                } else {
+                    Seen::Ran(line, reply)
+                }
+            }
+        }
+    }
+
+    /// A click on a slot of an open chest page.
+    fn chest(&mut self, who: u128, operator: bool, page: &Page, slot: usize) -> Seen {
+        let rules = self.session.rules().clone();
+        let view = View { rules: &rules, pregame: self.session.is_pregame(), operator };
+        let outcome = menu::click(page, slot, &view);
+        self.carry_out(who, outcome)
+    }
+
+    fn command(&mut self, who: u128, line: &str) -> String {
+        self.session.command(&mut self.host, Some(who), line)
+    }
+
+    fn tick(&mut self, ticks: u32) {
+        for _ in 0..ticks {
+            self.session.tick(&mut self.host);
+        }
+    }
+
+    fn playing(&self) -> bool {
+        !self.session.is_pregame() && !self.session.is_postgame()
+    }
+
+    /// The game in progress, as saved.
+    fn game(&self) -> Value {
+        serde_json::from_str(&self.session.snapshot_json()).unwrap()
+    }
+
+    /// How many squares of each tier (S A B C D) the card of the game in progress has.
+    fn card_tiers(&self) -> [usize; 5] {
+        let text = self.game()["card"].to_string();
+        ["S", "A", "B", "C", "D"].map(|tier| text.matches(&format!("\"tier\":\"{tier}\"")).count())
+    }
+
+    fn card_items(&self) -> String {
+        self.game()["card"].to_string()
+    }
+
+    /// The displays of one tile as they are summoned now.
+    fn tile_text(&self, tile: Tile) -> String {
+        let tag = format!("\"{}\"", lobby_scene::tile_tag(tile));
+        lobby_scene::summon_commands(&self.panel()).into_iter().filter(|c| c.contains(&tag)).collect::<Vec<_>>().join("\n")
+    }
+}
+
+/// Starts from the panel with Alice alone (the original gives a lone player a team) and gives back the world in play.
+fn start(world: &mut World) {
+    let seen = world.click(ALICE, true, Tile::Start);
+    assert!(matches!(seen, Seen::Ran(..)), "{seen:?}");
+    world.tick(1);
+    assert!(world.playing());
+}
+
+#[test]
+fn the_best_time_tile_shows_the_fastest_game_of_these_rules() {
+    let mut world = World::new(&[(ALICE, "Alice")]);
+    assert!(world.tile_text(Tile::BestTime).contains("bingo.stats.best_time.not_set"));
+    start(&mut world);
+    // 65 seconds of play, then the first row is found.
+    world.tick(65 * 20);
+    let card = world.game()["card"].clone();
+    let held: HashMap<String, u32> = card.as_array().or_else(|| card["squares"].as_array()).unwrap()[..5]
+        .iter()
+        .map(|square| (square["item"].as_str().unwrap().to_string(), 1))
+        .collect();
+    world.session.on_inventory(&mut world.host, ALICE, &held);
+    world.tick(2);
+    assert!(world.session.is_postgame());
+    world.command(ALICE, "reset");
+    world.tick(1);
+    let best = world.panel().best_time_ms.expect("the finished game is the best time");
+    assert!((65_000..66_000).contains(&best), "{best}");
+    assert!(world.tile_text(Tile::BestTime).contains("text:\"1:05\""), "{}", world.tile_text(Tile::BestTime));
+    // Other rules have no time yet.
+    world.click(ALICE, true, Tile::GoalMore);
+    assert_eq!(world.panel().best_time_ms, None);
+    assert!(world.tile_text(Tile::BestTime).contains("bingo.stats.best_time.not_set"));
+}

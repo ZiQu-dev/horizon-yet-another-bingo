@@ -1068,6 +1068,25 @@ impl Session {
         self.hud.contains(&player)
     }
 
+    /// What the lobby panel's live tiles show: the rules, `players` online out of `max_players`, and the best time of
+    /// these rules (the original's `getBestTime`, which asks for one-player rounds only when one player is on).
+    pub fn panel_state(&self, players: usize, max_players: u32) -> super::lobby_scene::PanelState {
+        let rules = &self.rules;
+        super::lobby_scene::PanelState {
+            auto_shuffle: rules.team_auto_shuffle,
+            teams: rules.team_count,
+            goal: rules.goal,
+            time_limit: self.time_limit_minutes(),
+            difficulty: super::difficulty::PRESETS.iter().position(|(_, counts)| *counts == rules.tier_counts),
+            mode: rules.mode,
+            hidden_items: rules.hidden_consume.hidden_items,
+            consume_items: rules.hidden_consume.consume_items,
+            players,
+            max_players,
+            best_time_ms: stats::best_time(&self.history, &stats::rules_key(rules), players <= 1),
+        }
+    }
+
     /// Whether no game has started yet (`Pregame`): the only time the round options can change.
     pub fn is_pregame(&self) -> bool {
         self.game.status() == GameStatus::Pregame
