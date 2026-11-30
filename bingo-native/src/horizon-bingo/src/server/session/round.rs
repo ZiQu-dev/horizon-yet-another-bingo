@@ -36,4 +36,25 @@ impl Session {
             host.command(&command);
         }
     }
+
+    /// A player is back after a death (the engine's `player_respawned`). The death took every effect, so the night
+    /// vision is given again. With keep inventory off a team player gets the starting kit again
+    /// (`PlayerController.onPlayerRespawn`).
+    pub fn on_respawn(&mut self, host: &mut dyn ServerHost, uuid: u128) {
+        self.ensure_loaded(host);
+        self.night_vision.remove(&uuid);
+        if self.game.status() != GameStatus::Playing || self.rules.keep_inventory || self.teams.team_of(uuid).is_none() {
+            return;
+        }
+        let Some(player) = host.players().into_iter().find(|p| p.uuid == uuid) else { return };
+        for command in self.rules.kit.give_commands(&player.name) {
+            host.command(&command);
+        }
+    }
+}
+
+/// Makes the place a player stands at their respawn point, so a death brings them back there and not to the world's
+/// spawn (`SpawnService.teleportPlayer`'s forced spawn point).
+pub(super) fn set_spawn_here(host: &mut dyn ServerHost, name: &str) {
+    host.command(&format!("execute at {name} run spawnpoint {name} ~ ~ ~"));
 }

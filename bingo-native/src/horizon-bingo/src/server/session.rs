@@ -1783,6 +1783,13 @@ impl Session {
                 }
             }
         }
+        for key in self.teams.teams() {
+            for member in self.teams.members(key) {
+                if let Some(player) = players.iter().find(|player| player.uuid == member) {
+                    round::set_spawn_here(host, &player.name);
+                }
+            }
+        }
     }
 
     /// Makes the card and shows the game to everyone online.

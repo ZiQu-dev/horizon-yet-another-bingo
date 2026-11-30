@@ -881,6 +881,10 @@ impl Hooks for Mod {
         server::player_inventory_changed(host, event.player, event.stacks);
     }
 
+    fn player_respawned(&self, host: &mut dyn ServerHost, event: &mut PlayerRespawnedEvent<'_>) {
+        server::player_respawned(host, event.player);
+    }
+
     /// The advancement squares are scored from this (`ServerAdapter::has_advancement`).
     fn player_advancement_done(&self, _host: &mut dyn ServerHost, event: &mut PlayerAdvancementDoneEvent<'_>) {
         server::advancement_done(event.player, event.advancement);

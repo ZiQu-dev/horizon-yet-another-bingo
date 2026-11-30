@@ -1093,6 +1093,13 @@ pub fn player_logged_out(host: &mut dyn mod_api::ServerHost, uuid: u128) {
     });
 }
 
+/// A player came back after a death.
+pub fn player_respawned(host: &mut dyn mod_api::ServerHost, uuid: u128) {
+    guarded("player respawned", || {
+        with_session(|s| s.on_respawn(&mut ServerAdapter { host: &mut *host }, uuid))
+    });
+}
+
 /// The stacks of a player's inventory, counted by item name (empty slots and stacks of nothing add nothing).
 pub fn player_inventory_changed(
     host: &mut dyn mod_api::ServerHost,

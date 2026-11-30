@@ -1,8 +1,6 @@
 //! What happens to players during and around a round, played through a `Session` as the server drives it. Expected
 //! behaviour is the original's: `PlayerController`, `SpawnService`, `ElytraService`, `NightVisionController`,
 //! `SpreadPlayers`, `JoinCommand` and `SpectatorCommand`.
-use std::collections::HashMap;
-
 use horizon_bingo::server::game::GameOptions;
 use horizon_bingo::server::host::ServerHost;
 use horizon_bingo::server::ready::ReadyOptions;
@@ -135,5 +133,41 @@ fn back_in_the_lobby_and_into_the_next_round_players_are_clean_again() {
     assert_eq!(run(&mut session, &mut host, ALICE, "start"), "Starting the game...");
     for line in CLEAN {
         assert!(host.has(line), "next round: missing `{line}`: {:#?}", host.commands);
+    }
+}
+
+#[test]
+fn a_death_without_keep_inventory_gives_the_kit_and_night_vision_again() {
+    let (mut session, mut host) = started(options(), &["kit add torch 4", "nightvision on"]);
+    session.tick(&mut host);
+    assert!(host.has("effect give Alice night_vision infinite 0 true"));
+    host.take();
+    // Effects do not survive a death.
+    session.on_respawn(&mut host, ALICE);
+    session.tick(&mut host);
+    assert!(host.has("give Alice minecraft:torch 4"), "{:#?}", host.commands);
+    assert!(host.has("effect give Alice night_vision infinite 0 true"), "{:#?}", host.commands);
+    assert!(!host.has("clear Alice"), "a respawn does not clear the inventory");
+}
+
+#[test]
+fn a_death_with_keep_inventory_gives_no_second_kit_and_a_spectator_gets_none() {
+    let (mut session, mut host) = started(options(), &["kit add torch 4", "keepinventory on"]);
+    host.take();
+    session.on_respawn(&mut host, ALICE);
+    assert!(!host.has("give Alice minecraft:torch 4"), "{:#?}", host.commands);
+
+    let (mut session, mut host) = started(options(), &["kit add torch 4"]);
+    join(&mut session, &mut host, CAROL, "Carol");
+    host.take();
+    session.on_respawn(&mut host, CAROL);
+    assert!(!host.commands.iter().any(|c| c.starts_with("give Carol minecraft:torch")), "{:#?}", host.commands);
+}
+
+#[test]
+fn team_players_respawn_where_the_round_put_them() {
+    let (_, host) = started(options(), &[]);
+    for name in ["Alice", "Bob"] {
+        assert!(host.has(&format!("execute at {name} run spawnpoint {name} ~ ~ ~")), "{:#?}", host.commands);
     }
 }
