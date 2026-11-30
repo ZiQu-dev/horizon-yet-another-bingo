@@ -544,32 +544,56 @@ impl Session {
         let Some(team) = self.teams.team_of(player) else { return };
         // Only a player on a team scores; the save after the finds covers the squares and the goals reached.
         let team = team.to_string();
-        if self.card_objectives(self.card_index_of(&team)).is_some() {
-            self.apply_objectives(host, Some(player), &team);
+        self.score_team(host, Some(player), &team);
+    }
+
+    /// Scores a team's card from what its members hold (`ItemObjectiveManager.tick` reads every player of the team, an
+    /// offline one from their saved inventory: here from the last report). `reporter` is the member whose change asked
+    /// for it, `None` on the poll. A team that has finished keeps its score (`ScoredItemCheck.updateScores` skips it).
+    fn score_team(&mut self, host: &mut dyn ServerHost, reporter: Option<u128>, team: &str) {
+        if self.finished.contains_key(team) {
             return;
         }
+        let index = self.card_index_of(team);
+        if self.card_objectives(index).is_some() {
+            self.apply_objectives(host, reporter, team);
+            return;
+        }
+        let team = team.to_string();
+        let members = self.teams.members(&team);
+        let mut held = self.team_held(&members);
         let standing = self.standing(&team);
-        let newly_seen = self.record_seen(&team, held);
-        let index = self.card_index_of(&team);
-        let (items, lost) = {
+        let (gained, lost) = {
             let Some(card) = self.cards.get(index) else { return };
             let progress = self.progress.entry(team.clone()).or_default();
-            let (mut gained, lost) = scoring::score_inventory_mode(card, progress, held, self.rules.mode);
-            if self.rules.mode == Mode::Lockout {
-                let Some(owners) = self.owners.get_mut(index) else { return };
-                let claimed = scoring::claim_lockout(owners, &team, &gained);
-                for index in gained.iter().filter(|index| !claimed.contains(index)) {
-                    progress.found.retain(|found| found != index);
+            if self.rules.mode == Mode::Inventory {
+                // A square found by a member whose inventory is unknown (a restored game) stays until they report.
+                for &square in &progress.found {
+                    let unknown = self.captures.finder(&team, square).is_some_and(|by| !self.reported.contains(&by));
+                    if let Some(entry) = card.squares.get(square).filter(|_| unknown) {
+                        held.entry(entry.item.clone()).or_insert(1);
+                    }
                 }
-                gained = claimed;
             }
-            self.captures.gained(&team, player, &gained);
-            self.captures.lost(&team, &lost);
-            self.flashes.note_scored(&team, &gained, self.ticks);
-            let items: Vec<String> = gained.into_iter().map(|index| card.squares[index].item.clone()).collect();
-            let lost: Vec<String> = lost.into_iter().map(|index| card.squares[index].item.clone()).collect();
-            (items, lost)
+            scoring::score_inventory_mode(card, progress, &held, self.rules.mode)
         };
+        let newly_seen = self.record_seen(&team, &held);
+        let gained = if self.rules.mode == Mode::Lockout {
+            let Some(owners) = self.owners.get_mut(index) else { return };
+            let claimed = scoring::claim_lockout(owners, &team, &gained);
+            if let Some(progress) = self.progress.get_mut(&team) {
+                progress.found.retain(|square| !gained.contains(square) || claimed.contains(square));
+            }
+            claimed
+        } else {
+            gained
+        };
+        let Some(card) = self.cards.get(index) else { return };
+        let items: Vec<(usize, String)> = gained.iter().map(|&square| (square, card.squares[square].item.clone())).collect();
+        let lost_items: Vec<String> =
+            lost.iter().filter_map(|&square| card.squares.get(square)).map(|square| square.item.clone()).collect();
+        self.captures.lost(&team, &lost);
+        self.flashes.note_scored(&team, &gained, self.ticks);
         if items.is_empty() && lost.is_empty() {
             if newly_seen && self.rules.hidden_consume.hidden_items {
                 self.send_tiles_after_find(host, &team);
@@ -577,15 +601,39 @@ impl Session {
             return;
         }
 
-        let finder = player_name(host, player);
-        self.queue_consume(host, &finder, held, &items);
+        // The finder of a square is the reporter when they hold its item, else the first member who does.
+        let holds = |held: &HashMap<u128, HashMap<String, u32>>, member: u128, item: &str| {
+            held.get(&member).and_then(|items| items.get(item)).copied().unwrap_or(0) >= 1
+        };
+        let mut finds: Vec<(u128, String)> = Vec::new();
+        for (square, item) in items {
+            let by = reporter
+                .filter(|&by| holds(&self.held, by, &item))
+                .or_else(|| members.iter().copied().find(|&member| holds(&self.held, member, &item)))
+                .or(reporter)
+                .or_else(|| members.first().copied());
+            let Some(by) = by else { continue };
+            self.captures.gained(&team, by, &[square]);
+            finds.push((by, item));
+        }
+        for (by, item) in &finds {
+            let held = self.held.get(by).cloned().unwrap_or_default();
+            let name = player_name(host, *by);
+            self.queue_consume(host, &name, &held, std::slice::from_ref(item));
+        }
         self.send_tiles_after_find(host, &team);
-        self.send_score_to_all(host, &team);
-        for item in items {
+        if !finds.is_empty() {
+            self.send_score_to_all(host, &team);
+        }
+        for (by, item) in finds {
+            let finder = player_name(host, by);
             let shown = texts::item_captured(&finder, short_name(&item), host.item_name_key(&item));
             self.announce_item(host, &team, &shown, &texts::hidden_item_captured(&finder));
         }
-        for item in lost {
+        if !lost_items.is_empty() {
+            self.send_lost_to_team(host, &team);
+        }
+        for item in lost_items {
             let shown = texts::item_lost(team_name(&team), short_name(&item), host.item_name_key(&item));
             self.announce_item(host, &team, &shown, &texts::hidden_item_lost(team_name(&team)));
         }
@@ -593,6 +641,41 @@ impl Session {
         self.check_goals(host);
         self.announce_leader(host, &standing);
         self.save_playing(host);
+    }
+
+    /// What the members hold between them: for each item the most any one of them holds.
+    fn team_held(&self, members: &[u128]) -> HashMap<String, u32> {
+        let mut held: HashMap<String, u32> = HashMap::new();
+        for items in members.iter().filter_map(|member| self.held.get(member)) {
+            for (item, &count) in items {
+                let most = held.entry(item.clone()).or_insert(0);
+                *most = (*most).max(count);
+            }
+        }
+        held
+    }
+
+    /// `scored_item_lost` (the lost sound) to the online members of the team (`ScoreUpdateService.sendItemLost`).
+    fn send_lost_to_team(&self, host: &mut dyn ServerHost, team: &str) {
+        for player in host.players() {
+            if self.teams.team_of(player.uuid) == Some(team) {
+                send(host, player.uuid, wire::scored_item_lost());
+            }
+        }
+    }
+
+    /// `card_completed` to the online members of each team of `completed` (`ScoreUpdateService.sendCardCompleted`),
+    /// sent only while the game goes on.
+    fn send_card_completed(&self, host: &mut dyn ServerHost, completed: &[(String, bool)]) {
+        if self.game.status() != GameStatus::Playing {
+            return;
+        }
+        for player in host.players() {
+            let own = self.teams.team_of(player.uuid);
+            for (_, is_winner) in completed.iter().filter(|(team, _)| own == Some(team.as_str())) {
+                send(host, player.uuid, wire::card_completed(*is_winner));
+            }
+        }
     }
 
     /// A chat line about a find, for the players who keep `itemMessages` on (the default). It is one broadcast when
@@ -746,6 +829,8 @@ impl Session {
         let ends = scoring::game_should_end(self.rules.end_when, self.reached.len(), keys.len());
         if !ends {
             self.announce_finished(host, &newly);
+            let completed: Vec<(String, bool)> = newly.iter().map(|team| (team.clone(), true)).collect();
+            self.send_card_completed(host, &completed);
         }
         if ends {
             self.end_game(host, self.reached.first().cloned());
@@ -843,6 +928,12 @@ impl Session {
         }
 
         settle_pending(&mut rounds, self.cards.len(), || self.make_card(now));
+        // The cards completed by this event (a team whose count of completions grew).
+        let completed: Vec<(String, bool)> = rounds
+            .iter()
+            .filter(|round| round.completed.len() > self.completions.get(&round.key).map_or(0, Vec::len))
+            .filter_map(|round| round.completed.last().map(|done| (round.key.clone(), done.is_winner)))
+            .collect();
         let changed = self.apply_rounds(rounds);
         for team in &changed {
             self.send_new_card(host, team);
@@ -869,6 +960,8 @@ impl Session {
         };
         if ends {
             self.end_game(host, self.reached.first().cloned());
+        } else {
+            self.send_card_completed(host, &completed);
         }
     }
 
@@ -1791,6 +1884,10 @@ impl Session {
         self.team_card = self.teams.teams().into_iter().map(|key| (key.to_string(), 0)).collect();
         self.completions.clear();
         self.finished.clear();
+        // An offline player's inventory is not carried into the new round.
+        let online: Vec<u128> = host.players().iter().map(|player| player.uuid).collect();
+        self.held.retain(|player, _| online.contains(player));
+        self.reported.retain(|player| online.contains(player));
         // The game starts: the first save of it. Scoring, joins and the time limit save again from here on.
         self.save_playing(host);
         self.progress = self.teams.teams().into_iter().map(|key| (key.to_string(), TeamProgress::default())).collect();
@@ -1810,7 +1907,8 @@ impl Session {
             if self.teams.team_of(player.uuid).is_some() {
                 host.command(&format!("gamemode survival {}", player.name));
                 if self.rules.elytra {
-                    host.command(&format!("give {} elytra", player.name));
+                    // Tagged so it does not count on the card (`ElytraService`, `NBT_BINGO_IGNORE`).
+                    host.command(&format!("give {} elytra[custom_data={{bingo_ignore:1b}}]", player.name));
                 }
                 for command in self.rules.kit.give_commands(&player.name) {
                     host.command(&command);
@@ -2240,6 +2338,9 @@ impl Session {
     /// square found is announced and sent to the team, the goals are checked and the game is saved. Nothing happens
     /// until every online member's inventory has been reported.
     fn apply_objectives(&mut self, host: &mut dyn ServerHost, finder: Option<u128>, team: &str) {
+        if self.finished.contains_key(team) {
+            return;
+        }
         let index = self.card_index_of(team);
         let Some(squares) = self.card_objectives(index) else { return };
         let members = self.teams.members(team);
@@ -2282,21 +2383,36 @@ impl Session {
             self.announce_find(host, &texts::objective_captured(&name, &label));
         }
         self.send_tiles_after_find(host, team);
-        self.send_score_to_all(host, team);
+        if !claimed.is_empty() {
+            self.send_score_to_all(host, team);
+        }
+        if !removed.is_empty() {
+            self.send_lost_to_team(host, team);
+        }
+        for square in &removed {
+            let label = objectives::describe(&squares[*square].objective);
+            let shown = texts::item_lost(team_name(team), short_name(&label), host.item_name_key(&label));
+            self.announce_item(host, team, &shown, &texts::hidden_item_lost(team_name(team)));
+        }
         self.announce_lines(host, team, &standing);
         self.check_goals(host);
         self.announce_leader(host, &standing);
         self.save_playing(host);
     }
 
-    /// Scores the objective squares of every team's card: the poll of [`OBJECTIVE_POLL_TICKS`].
+    /// Scores every team's card: the poll of [`OBJECTIVE_POLL_TICKS`]. The original scores each tick, so an item
+    /// already held counts when its square appears (a new card, replaced goals) with no change of the inventory.
     fn poll_objectives(&mut self, host: &mut dyn ServerHost) {
         let teams: Vec<String> = self.teams.teams().into_iter().map(str::to_string).collect();
         for team in teams {
             if self.game.status() != GameStatus::Playing {
                 break;
             }
-            self.apply_objectives(host, None, &team);
+            if self.card_objectives(self.card_index_of(&team)).is_some() {
+                self.apply_objectives(host, None, &team);
+            } else if self.teams.members(&team).iter().any(|member| self.reported.contains(member)) {
+                self.score_team(host, None, &team);
+            }
         }
     }
 
