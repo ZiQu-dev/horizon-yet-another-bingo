@@ -49,6 +49,8 @@ use serde_json::{json, Map, Value};
 const SPREAD_TAG: &str = "bingo_spread";
 /// Files in the mod's data folder.
 const OPTIONS_FILE: &str = "options.json";
+/// The time limit the lobby has, in seconds, or `null` for none. The original keeps it with the other options.
+const TIME_LIMIT_FILE: &str = "time-limit.json";
 const SETTINGS_FILE: &str = "player-settings.json";
 const HISTORY_FILE: &str = "history.jsonl";
 /// The game in progress, so a server restart does not lose the round. Written when play begins, after each scored
@@ -166,6 +168,9 @@ pub struct Session {
     forfeit: bool,
     /// Why the game ends when no team won, for the end's chat (`announce_end`). Set just before the end, taken by it.
     end_reason: Option<Line>,
+    /// The time limit the next reset puts back (`RestoreTimeLimit`), after a limit set during play or one that Keep
+    /// Playing changed. `Some(None)` restores "no limit".
+    time_limit_restore: Option<Option<i32>>,
     /// The game's end as the sidebar shows it (`sidebar::End`): set when the game ends, cleared when it goes back to
     /// Pregame.
     sidebar_end: Option<super::sidebar::End>,
@@ -275,6 +280,7 @@ impl Session {
             history: Vec::new(),
             forfeit: false,
             end_reason: None,
+            time_limit_restore: None,
             sidebar_end: None,
             end_winner: None,
             world_seed: None,
@@ -306,6 +312,12 @@ impl Session {
         self.loaded = true;
         if let Some(text) = host.read_file(OPTIONS_FILE) {
             self.rules = store::options_from_json(&text);
+        }
+        if let Some(text) = host.read_file(TIME_LIMIT_FILE) {
+            match serde_json::from_str::<Option<u32>>(&text) {
+                Ok(secs) => self.game.set_time_limit(secs.map(|secs| i32::try_from(secs).unwrap_or(i32::MAX))),
+                Err(e) => host.warn(&format!("bingo: {TIME_LIMIT_FILE} not read: {e}")),
+            }
         }
         if let Some(text) = host.read_file(SETTINGS_FILE) {
             self.settings = store::settings_from_json(&text);
@@ -402,6 +414,10 @@ impl Session {
         if self.cards.iter().any(|card| objectives::card_squares(card).is_some()) {
             value["objectiveRuntime"] = Value::Array(self.objective_runtime.iter().map(Runtime::to_json).collect());
         }
+        // Written only when a reset has a limit to put back.
+        if let Some(restore) = self.time_limit_restore {
+            value["timeLimitRestore"] = json!(restore);
+        }
         serde_json::to_string_pretty(&value).expect("a JSON value always serializes")
     }
 
@@ -429,6 +445,10 @@ impl Session {
         // Read apart from the snapshot itself: a game saved before the ledger existed has none.
         self.captures = serde_json::from_str::<Value>(text).ok().and_then(|value| value.get("captures").map(Captures::from_json)).unwrap_or_default();
         let saved_value = serde_json::from_str::<Value>(text).ok();
+        self.time_limit_restore = saved_value
+            .as_ref()
+            .and_then(|value| value.get("timeLimitRestore"))
+            .map(|value| value.as_i64().and_then(|secs| i32::try_from(secs).ok()));
         self.objective_runtime = (0..self.cards.len())
             .map(|index| {
                 saved_value
@@ -1332,7 +1352,15 @@ impl Session {
                 self.dispatch(host, events);
                 self.say(texts::reset_success())
             }
-            Command::Defaults => self.set_rule(host, |rules| *rules = Options::default(), "rules"),
+            Command::Defaults => {
+                // `resetToDefaults` copies every option, the time limit too.
+                if self.game.status() == GameStatus::Pregame {
+                    self.game.set_time_limit(self.options.game.time_limit_secs);
+                    self.save_time_limit(host);
+                    send_all(host, self.game_status());
+                }
+                self.set_rule(host, |rules| *rules = Options::default(), "rules")
+            }
             Command::ShuffleTeams(count) => self.shuffle_teams(host, count),
             Command::Join(team) => self.join_team(host, player, &team),
             Command::Spectator => self.become_spectator(host, player),
@@ -2089,6 +2117,12 @@ impl Session {
             self.rules.end_when = end_when;
             self.rules.win_condition = win_condition;
         }
+        // `BingoState.reset` puts the restore options back.
+        if let Some(limit) = self.time_limit_restore.take() {
+            self.game.set_time_limit(limit);
+            self.save_time_limit(host);
+            send_all(host, self.game_status());
+        }
         self.progress.clear();
         self.persistent.clear();
         self.objective_runtime.clear();
@@ -2669,24 +2703,31 @@ impl Session {
         self.say(texts::ready_cancelled())
     }
 
-    /// `/bingo timelimit <minutes|off>`, in Pregame or Playing.
+    /// `/bingo timelimit <minutes|off>`, in Pregame or Playing (`OptionsService.setTimeLimit`). During play the minutes
+    /// are the time left, so the time already played is added, and the reset puts back the minutes alone. Turning the
+    /// limit off during play records nothing to put back.
     fn set_time_limit(&mut self, host: &mut dyn ServerHost, minutes: Option<u32>) -> String {
         if !matches!(self.game.status(), GameStatus::Pregame | GameStatus::Playing) {
             return "The time limit can be changed only in Pregame or Playing.".to_string();
         }
-        let answer = match minutes {
-            Some(minutes) => {
-                let seconds = i32::try_from(minutes.saturating_mul(60)).unwrap_or(i32::MAX);
-                self.game.set_time_limit(Some(seconds));
-                format!("Time limit set to {minutes} minutes")
-            }
-            None => {
-                self.game.set_time_limit(None);
-                "Time limit turned off".to_string()
-            }
-        };
+        let secs = minutes.map(|minutes| i32::try_from(minutes.saturating_mul(60)).unwrap_or(i32::MAX));
+        let playing = self.game.status() == GameStatus::Playing;
+        // Whole seconds, rounded up, so the time left is never under what was asked for.
+        let played = if playing { i32::try_from((self.game.elapsed_ms() + 999) / 1000).unwrap_or(i32::MAX) } else { 0 };
+        self.game.set_time_limit(secs.map(|secs| secs.saturating_add(played)));
+        if playing && secs.is_some() {
+            self.time_limit_restore = Some(secs);
+        }
+        send_all(host, self.game_status());
         self.save_playing(host);
-        answer
+        self.save_time_limit(host);
+        self.say(texts::time_limit_changed(secs))
+    }
+
+    /// Writes the limit the lobby will have: the one a reset puts back, else the one in force.
+    fn save_time_limit(&self, host: &mut dyn ServerHost) {
+        let secs = self.time_limit_restore.unwrap_or_else(|| self.game.time_limit_secs());
+        host.write_file(TIME_LIMIT_FILE, &json!(secs).to_string());
     }
 
     /// `/bingo stats`: the caller's statistics, all time and this month, from the history.
@@ -2960,8 +3001,21 @@ impl Session {
             scoring::game_should_end(self.rules.end_when, self.reached.len(), self.teams.teams().len())
         };
         let choice = self.resume_choice();
+        let near_limit = resume::near_time_limit(self.game.remaining_ms());
+        let limit_before = self.game.time_limit_secs();
         match self.game.resume(self.options.extend_secs) {
-            Ok(events) => {
+            Ok(mut events) => {
+                if near_limit {
+                    // `GameResumeService`: a limit near its end is extended by the "extend time" choice and removed by
+                    // any other, until the reset.
+                    self.time_limit_restore.get_or_insert(limit_before);
+                    if choice != resume::Resume::IncreaseTimeLimit {
+                        self.game.set_time_limit(None);
+                        events.retain(|event| !matches!(event, Event::Timer { .. }));
+                    }
+                    host.broadcast_line(&texts::time_limit_changed(self.game.time_limit_secs()));
+                    self.save_time_limit(host);
+                }
                 self.resume_saved.get_or_insert((self.rules.end_when, self.rules.win_condition));
                 match choice {
                     resume::Resume::WaitUntilAllWin => self.rules.end_when = EndWhen::AllWin,
