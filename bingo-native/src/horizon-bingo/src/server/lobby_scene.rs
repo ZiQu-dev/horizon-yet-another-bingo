@@ -355,8 +355,11 @@ pub fn panel_command(action: PanelAction, state: &PanelState) -> Option<String> 
             Goal::Items(n) => goal(Goal::Lines(n.min(MAX_LINES))),
             Goal::FullCard => goal(Goal::Lines(MAX_LINES)),
         }),
-        PanelAction::TimeFewer => (minutes > 0).then(|| time((minutes - 1) / TIME_STEP * TIME_STEP)),
-        PanelAction::TimeMore => (minutes < MAX_TIME).then(|| time((minutes / TIME_STEP + 1) * TIME_STEP)),
+        // `NumberInput.kt`: one step down or up from the whole steps in the value, kept within 0..360.
+        PanelAction::TimeFewer => (minutes > 0).then(|| time(((minutes / TIME_STEP).saturating_sub(1) * TIME_STEP).min(MAX_TIME))),
+        PanelAction::TimeMore => {
+            (minutes != MAX_TIME).then(|| time((minutes / TIME_STEP).saturating_add(1).saturating_mul(TIME_STEP).min(MAX_TIME)))
+        }
         PanelAction::Difficulty(index) => difficulty::PRESETS.get(index).filter(|_| index < PANEL_DIFFICULTIES).map(|(name, _)| format!("difficulty {name}")),
         PanelAction::Mode(PanelMode::Lockout) => Some(format!("mode lockout {}", on_off(state.mode == Mode::Lockout))),
         PanelAction::Mode(PanelMode::Inventory) => Some(format!("mode inventory {}", on_off(state.mode == Mode::Inventory))),

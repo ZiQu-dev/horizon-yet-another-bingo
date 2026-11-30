@@ -446,6 +446,13 @@ impl Session {
         Ok(())
     }
 
+    /// The server begins to stop: the game in progress is saved with the time played up to now.
+    pub fn on_server_stopping(&mut self, host: &mut dyn ServerHost) {
+        if self.loaded {
+            self.save_playing(host);
+        }
+    }
+
     /// Writes the game in progress to `game-state.json`, if it is Playing. Other phases write nothing.
     fn save_playing(&self, host: &mut dyn ServerHost) {
         if self.game.status() == GameStatus::Playing {
