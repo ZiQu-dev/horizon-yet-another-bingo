@@ -222,6 +222,8 @@ struct Standing {
 /// `BingoConfig.nightVisionInSpectator` and `nightVisionInPostgame`, at their defaults: the port has no config file yet.
 const NIGHT_VISION_IN_SPECTATOR: bool = true;
 const NIGHT_VISION_IN_POSTGAME: bool = true;
+/// Server ticks before night vision that did not arrive (or was lost again) is given once more.
+const NIGHT_VISION_RETRY_TICKS: u64 = 10;
 /// `BingoOptions.showCompletedLines`, `showCompletedItems` and `showLeadingTeam`, at their defaults (all shown): the
 /// session has no such options yet.
 const SHOW_COMPLETED_LINES: bool = true;
@@ -1190,12 +1192,22 @@ impl Session {
                     GameStatus::Postgame => NIGHT_VISION_IN_POSTGAME,
                     GameStatus::Pregame => false,
                 };
-            let has = self.night_vision.contains(&player.uuid);
-            if should && !has {
-                host.command(&format!("effect give {} night_vision infinite 0 true", player.name));
-                self.night_vision.insert(player.uuid);
-            } else if !should && has {
-                host.command(&format!("effect clear {} night_vision", player.name));
+            let given = self.night_vision.contains(&player.uuid);
+            // The effect itself is read where the host can: a death or milk takes it, and the original gives it again
+            // (`NightVisionController` checks `getEffects` every tick). Without the read, what we gave counts.
+            let effect = host.effect_duration(player.uuid, "minecraft:night_vision");
+            if should {
+                let missing = effect.map_or(!given, |effect| effect.is_none());
+                // A second try waits: the command runs after this tick, and fails while the player is dead.
+                if missing && (!given || self.ticks % NIGHT_VISION_RETRY_TICKS == 0) {
+                    host.command(&format!("effect give {} night_vision infinite 0 true", player.name));
+                    self.night_vision.insert(player.uuid);
+                }
+            } else {
+                // Only an infinite one is taken (a potion's is the player's own).
+                if effect.map_or(given, |effect| effect == Some(-1)) {
+                    host.command(&format!("effect clear {} night_vision", player.name));
+                }
                 self.night_vision.remove(&player.uuid);
             }
         }

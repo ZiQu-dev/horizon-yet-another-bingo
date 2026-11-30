@@ -346,6 +346,14 @@ impl ServerHost for ServerAdapter<'_> {
         }
     }
 
+    fn effect_duration(&self, player: u128, effect: &str) -> Option<Option<i32>> {
+        let living = self.host.player(player)?.entity().living();
+        let key = self.host.effect_key(effect)?;
+        // `living_effects` is `None` only for a handle that cannot be read, so a missing effect stays apart from that.
+        let effects = living.effects(&*self.host)?;
+        Some(effects.iter().find(|active| active.id == key).map(|active| active.duration))
+    }
+
     fn set_game_rule(&mut self, rule: &str, value: bool) {
         // The overworld's own setter (`GameRules.set`). The `gamerule` command refuses a rule that already has the
         // value, so it failed for the defaults (`pvp true`, `keep_inventory false`); the setter does not. Without an
