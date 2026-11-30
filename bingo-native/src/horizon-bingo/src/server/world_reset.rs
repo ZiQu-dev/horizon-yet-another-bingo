@@ -181,6 +181,12 @@ impl WorldReset {
         self.state
     }
 
+    /// A game restored after a server restart is already in its worlds: a return to the lobby moves the players again.
+    pub fn restore_running(&mut self) {
+        self.state = State::Running;
+        self.settle_ticks = 0;
+    }
+
     /// Whether the last return to the lobby (a failed start, or the end of a game) left a player out of it.
     pub fn lobby_missed(&self) -> bool {
         self.lobby_missed

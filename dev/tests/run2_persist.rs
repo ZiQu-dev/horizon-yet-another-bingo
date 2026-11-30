@@ -208,3 +208,101 @@ fn the_timer_survives_a_restart_without_any_score() {
     // 600 s limit, 61.9 s played, one more tick by the restarted server.
     assert!(status.starts_with("Status: Playing. Time left: 538 s."), "{status}");
 }
+
+/// Alice's red team wins a 2-item game after 130 ticks.
+fn won_game() -> (Session, FakeHost) {
+    let (mut session, mut host) = lobby(0);
+    run(&mut session, &mut host, Some(ALICE), "goal items 2");
+    run(&mut session, &mut host, Some(ALICE), "start");
+    let card = card_of(&host, ALICE);
+    ticks(&mut session, &mut host, 130);
+    session.on_inventory(&mut host, ALICE, &held(&card[..2]));
+    assert!(session.is_postgame());
+    (session, host)
+}
+
+fn payloads(host: &FakeHost, player: u128, path: &str) -> Vec<Vec<u8>> {
+    host.sent.iter().filter(|s| s.0 == player && s.1 == path).map(|s| s.2.clone()).collect()
+}
+
+#[test]
+fn an_ended_game_is_still_ended_after_a_restart_and_can_be_kept_playing() {
+    let (mut session, mut host) = won_game();
+    host.sent.clear();
+    leave(&mut session, &mut host, ALICE);
+    join(&mut session, &mut host, ALICE);
+    let end_before = payloads(&host, ALICE, "game_over_v2");
+    let sidebar_before = session.sidebar_rows(&host.online);
+
+    let (mut session, mut host) = restart(host);
+    // Nobody is online yet: the empty-server reset waits for the first player.
+    ticks(&mut session, &mut host, 200);
+    assert!(session.is_postgame(), "{:?}", host.warnings);
+    join(&mut session, &mut host, ALICE);
+    assert_eq!(payloads(&host, ALICE, "game_over_v2"), end_before, "the same end screen");
+    join(&mut session, &mut host, BOB);
+    leave(&mut session, &mut host, BOB);
+    join(&mut session, &mut host, BOB);
+    assert!(sidebar_before.is_some());
+
+    run(&mut session, &mut host, None, "resume");
+    assert!(run(&mut session, &mut host, None, "status").starts_with("Status: Playing."));
+    assert_eq!(saved(&host)["elapsedTicks"], 130);
+}
+
+#[test]
+fn a_restored_ended_game_takes_the_players_to_the_lobby_on_reset_and_is_then_forgotten() {
+    let (_, host) = won_game();
+    let (mut session, mut host) = restart(host);
+    join(&mut session, &mut host, ALICE);
+    run(&mut session, &mut host, None, "reset");
+    assert!(session.is_pregame());
+    assert_eq!(host.files["game-state.json"], "");
+    let (session, _) = restart(host);
+    assert!(session.is_pregame());
+}
+
+#[test]
+fn what_keep_playing_overrode_is_undone_by_a_reset_even_after_a_restart() {
+    let (mut session, mut host) = won_game();
+    run(&mut session, &mut host, None, "resume");
+    let during = session.rules().clone();
+
+    let (mut session, mut host) = restart(host);
+    assert_eq!(session.rules(), &during, "the override is part of the restored round");
+    join(&mut session, &mut host, ALICE);
+    run(&mut session, &mut host, None, "reset");
+    assert_eq!(session.rules().end_when, horizon_bingo::server::options::EndWhen::FirstWin);
+}
+
+#[test]
+fn a_time_limit_set_while_a_resumed_game_runs_does_not_save_the_override_as_an_option() {
+    let (mut session, mut host) = won_game();
+    run(&mut session, &mut host, None, "resume");
+    run(&mut session, &mut host, None, "timelimit 90");
+    let options = horizon_bingo::server::store::options_from_json(&host.files["options.json"]);
+    assert_eq!(options.end_when, horizon_bingo::server::options::EndWhen::FirstWin);
+}
+
+#[test]
+fn a_finished_team_keeps_its_finish_time_over_a_restart() {
+    let (mut session, mut host) = lobby(0);
+    run(&mut session, &mut host, Some(ALICE), "goal items 1");
+    run(&mut session, &mut host, Some(ALICE), "endwhen all_win");
+    run(&mut session, &mut host, Some(ALICE), "start");
+    let card = card_of(&host, ALICE);
+    ticks(&mut session, &mut host, 130);
+    session.on_inventory(&mut host, ALICE, &held(&card[..1]));
+    let online = host.online.clone();
+    let before = session.sidebar_rows(&online);
+
+    session.on_server_stopping(&mut host);
+    let (mut session, mut host) = restart(host);
+    host.online = online.clone();
+    // The restarted server's one tick moved the clock, not the finish time.
+    ticks(&mut session, &mut host, 0);
+    let after = session.sidebar_rows(&online);
+    let finished = |rows: &Option<Vec<horizon_bingo::server::sidebar::Row>>| format!("{rows:?}").matches("\"0:06\"").count();
+    assert!(finished(&before) >= 1, "{before:?}");
+    assert_eq!(finished(&after), finished(&before), "{after:?}");
+}

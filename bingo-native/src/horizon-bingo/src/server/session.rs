@@ -51,9 +51,10 @@ const SPREAD_TAG: &str = "bingo_spread";
 const OPTIONS_FILE: &str = "options.json";
 const SETTINGS_FILE: &str = "player-settings.json";
 const HISTORY_FILE: &str = "history.jsonl";
-/// The game in progress, so a server restart does not lose the round. Written when play begins, after each scored
-/// item, after a join during play, after a time limit change and after a resume. Emptied when the game ends or is
-/// reset. Only a Playing snapshot is restored (see [`Session::restore_from_json`]).
+/// The game in progress or just ended, so a server restart does not lose the round (the original saves its whole
+/// state). Written when play begins and then every few seconds, after each scored item, after a join during play, after
+/// a time limit change, after a resume and when the game ends, and at server stop. Emptied when the game is reset. A
+/// Playing or Postgame snapshot is restored.
 const GAME_STATE_FILE: &str = "game-state.json";
 /// Format version of `game-state.json`.
 const GAME_STATE_VERSION: u64 = 1;
@@ -328,7 +329,7 @@ impl Session {
             // An empty file is no game (see `clear_saved_game`). Anything else that does not restore is warned once.
             if !text.trim().is_empty() {
                 let restored = match saved_phase(&text) {
-                    Some(GameStatus::Playing) => self.restore_from_json(&text),
+                    Some(GameStatus::Playing | GameStatus::Postgame) => self.restore_from_json(&text),
                     Some(_) => Err("it is not a game in progress".to_string()),
                     // No readable phase: the snapshot parser names what is wrong.
                     None => Err(parse_snapshot(&text).err().unwrap_or_else(|| "no readable phase".to_string())),
@@ -406,6 +407,27 @@ impl Session {
             value["seen"] = json!(seen);
         }
         value["captures"] = self.captures.to_json();
+        // The keys below are written only when they have something to say, so the text of the other rounds does not
+        // change.
+        if let Some(seed) = self.world_seed {
+            value["worldSeed"] = json!(seed);
+        }
+        // A one-card round keeps its finished teams in `reached`; their times go beside it.
+        if value.get("cards").is_none() && self.finished.values().any(|&at| at != 0) {
+            value["finishTimes"] = json!(self.finished);
+        }
+        if let Some((end_when, win_condition)) = self.resume_saved {
+            let before = Options { end_when, win_condition, ..self.rules.clone() };
+            value["rulesBeforeResume"] =
+                serde_json::from_str(&store::options_to_json(&before)).expect("round options are JSON");
+        }
+        if let (GameStatus::Postgame, Some(winner), Some(end)) = (game.status, &self.end_winner, &self.sidebar_end) {
+            value["end"] = json!({
+                "winner": winner,
+                "reason": { "key": end.reason.key, "args": end.reason.args },
+                "forfeit": self.forfeit,
+            });
+        }
         // Written only by a round with objective squares, so the text of the plain rounds does not change.
         if self.cards.iter().any(|card| objectives::card_squares(card).is_some()) {
             value["objectiveRuntime"] = Value::Array(self.objective_runtime.iter().map(Runtime::to_json).collect());
@@ -450,13 +472,66 @@ impl Session {
         self.boss_bars.clear();
         self.forfeit = false;
         self.empty_ticks = 0;
-        self.await_rejoin = self.game.status() == GameStatus::Playing;
+        self.world_seed = saved_value.as_ref().and_then(|value| value.get("worldSeed")?.as_u64());
+        self.resume_saved = saved_value
+            .as_ref()
+            .and_then(|value| value.get("rulesBeforeResume"))
+            .map(|value| store::options_from_json(&value.to_string()))
+            .map(|before| (before.end_when, before.win_condition));
+        if let Some(times) = saved_value.as_ref().and_then(|value| value.get("finishTimes")?.as_object()) {
+            for (team, at) in times {
+                if let (Some(slot), Some(at)) = (self.finished.get_mut(team), at.as_u64()) {
+                    *slot = at;
+                }
+            }
+        }
+        self.end_winner = None;
+        self.sidebar_end = None;
+        if let Some(end) = saved_value.as_ref().and_then(|value| value.get("end")) {
+            self.restore_end(end);
+        }
+        let in_round = matches!(self.game.status(), GameStatus::Playing | GameStatus::Postgame);
+        if in_round {
+            // The players are in the game's worlds, so its end or reset takes them back to the lobby.
+            self.world.restore_running();
+        }
+        self.await_rejoin = in_round;
         Ok(())
     }
 
-    /// Writes the game in progress to `game-state.json`, if it is Playing. Other phases write nothing.
+    /// The end of a restored Postgame, as `announce_end` left it: the winner for the end screen of a player who joins,
+    /// and the end as the sidebar shows it.
+    fn restore_end(&mut self, end: &Value) {
+        let winner = end.get("winner").and_then(Value::as_str).map(str::to_string);
+        let key = end.pointer("/reason/key").and_then(Value::as_str).unwrap_or_default();
+        let name = end.pointer("/reason/args/0").and_then(Value::as_str).unwrap_or_default();
+        let reason = [
+            texts::bingo_reason(),
+            texts::out_of_time(),
+            texts::stalemate_reason(),
+            texts::lockout_reason(),
+            texts::soft_locked_reason(),
+            texts::game_over_reason(),
+            texts::stopped_reason(name),
+        ]
+        .into_iter()
+        .find(|line| line.key == key)
+        .unwrap_or_else(texts::game_over_reason);
+        // Nobody is online yet: a one-player team's name comes from the history the end wrote.
+        let roster: Vec<Player> = self.history.last().map_or_else(Vec::new, |entry| {
+            entry.players.iter().map(|player| Player { uuid: player.uuid, name: player.name.clone() }).collect()
+        });
+        let teams = self.sidebar_teams(&roster);
+        let first_win = self.rules.end_when == EndWhen::FirstWin;
+        let message = super::sidebar::end_message(&teams, winner.as_deref(), first_win);
+        self.sidebar_end = Some(super::sidebar::End { reason, message });
+        self.forfeit = end.get("forfeit").and_then(Value::as_bool).unwrap_or(false);
+        self.end_winner = Some(winner);
+    }
+
+    /// Writes the game to `game-state.json`, if it is Playing or Postgame. Other phases write nothing.
     fn save_playing(&self, host: &mut dyn ServerHost) {
-        if self.game.status() == GameStatus::Playing {
+        if matches!(self.game.status(), GameStatus::Playing | GameStatus::Postgame) {
             host.write_file(GAME_STATE_FILE, &self.snapshot_json());
         }
     }
@@ -485,7 +560,7 @@ impl Session {
         }
     }
 
-    /// Empties `game-state.json`: the game is over, so there is nothing to restore. An empty file is no game.
+    /// Empties `game-state.json`: the round is gone, so there is nothing to restore. An empty file is no game.
     fn clear_saved_game(host: &mut dyn ServerHost) {
         host.write_file(GAME_STATE_FILE, "");
     }
@@ -1199,7 +1274,7 @@ impl Session {
         if self.game.status() == GameStatus::Playing && self.ticks % 10 == 0 {
             self.send_boss_bars(host);
         }
-        if self.ticks % SAVE_INTERVAL_TICKS == 0 {
+        if self.game.status() == GameStatus::Playing && self.ticks % SAVE_INTERVAL_TICKS == 0 {
             self.save_playing(host);
         }
         self.tick_maps(host);
@@ -2007,8 +2082,9 @@ impl Session {
             message: super::sidebar::end_message(&teams, winner.as_deref(), first_win),
         });
         self.record_game(host, winner.as_deref());
-        Self::clear_saved_game(host);
         self.end_winner = Some(winner.clone());
+        // The ended game is kept for a restart, as the original's saved Postgame.
+        self.save_playing(host);
         for player in host.players() {
             self.send_game_over(host, player.uuid, false);
         }

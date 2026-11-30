@@ -346,7 +346,7 @@ fn a_restart_mid_game_keeps_teams_card_and_progress_and_the_game_can_end() {
     after.take_broadcasts();
     session.on_inventory(&mut after, ALICE, &held(&[names[2].clone()]));
     after.take_broadcasts();
-    assert_eq!(after.files.get(STATE_FILE).map(String::as_str), Some(""), "the ended game is no longer saved");
+    assert_eq!(saved(&after).unwrap()["phase"], "Postgame", "the ended game is saved as ended");
 
     let entries = parse_history(&after.files[HISTORY_FILE]);
     assert_eq!(entries.len(), 1);
@@ -544,36 +544,38 @@ fn an_ended_or_reset_game_leaves_no_restorable_state() {
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "start"), "Starting the game...");
     assert!(saved(&host).is_some());
 
-    // `/bingo end` ends the game: the file is emptied, and a restart finds no game.
+    // `/bingo end` ends the game: the original saves its Postgame state, so a restart is still in Postgame.
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "end"), "Stopped the game!");
+    assert_eq!(saved(&host).unwrap()["phase"], "Postgame");
+    let mut after = host.restarted();
+    let mut restarted = Session::new(options(7, 0, None));
+    assert!(run(&mut restarted, &mut after, None, "status").starts_with("Status: Postgame."));
+    assert!(Session::new(options(7, 0, None)).restore_from_json("").is_err());
+
+    // The reset after the end empties the file, and a restart then finds no game.
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "reset"), "Resetting the game...");
     assert_eq!(host.files.get(STATE_FILE).map(String::as_str), Some(""));
     assert!(saved(&host).is_none());
     let mut after = host.restarted();
     let mut restarted = Session::new(options(7, 0, None));
     assert!(run(&mut restarted, &mut after, None, "status").starts_with("Status: Pregame."));
-    assert!(Session::new(options(7, 0, None)).restore_from_json("").is_err());
-
-    // A reset of the lobby after the end keeps the file empty too.
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "reset"), "Resetting the game...");
-    assert_eq!(host.files.get(STATE_FILE).map(String::as_str), Some(""));
 }
 
 #[test]
-fn a_game_that_runs_out_of_time_empties_the_saved_game_at_tick_1200() {
+fn a_game_that_runs_out_of_time_is_saved_as_ended_at_tick_1200() {
     let mut host = FakeHost::default();
     let mut session = Session::new(options(7, 0, None));
     lobby(&mut host, &mut session, &[(ALICE, "Alice")], &[(ALICE, "red")]);
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "timelimit 1"), "Time limit set to 1 minutes");
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "start"), "Starting the game...");
-    // One minute is 1200 ticks. The game is still running, and still saved, one tick before the end. The saved
-    // elapsed time is the one from the start, since nothing was scored or changed during play.
+    // One minute is 1200 ticks. The game is still running, and still saved, one tick before the end.
     for _ in 0..1199 {
         session.tick(&mut host);
     }
     assert!(run(&mut session, &mut host, None, "status").starts_with("Status: Playing."));
     assert_eq!(saved(&host).unwrap()["phase"], "Playing");
     session.tick(&mut host);
-    assert_eq!(host.files.get(STATE_FILE).map(String::as_str), Some(""));
+    assert_eq!(saved(&host).unwrap()["phase"], "Postgame");
     assert!(run(&mut session, &mut host, None, "status").starts_with("Status: Postgame."));
 }
 
@@ -623,7 +625,7 @@ fn a_resumed_game_is_saved_again_and_keeps_its_elapsed_time() {
         session.tick(&mut host);
     }
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "end"), "Stopped the game!");
-    assert_eq!(host.files.get(STATE_FILE).map(String::as_str), Some(""));
+    assert_eq!(saved(&host).unwrap()["phase"], "Postgame");
 
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "resume"), "The game continues.");
     let resumed = saved(&host).expect("a resumed game is saved");
