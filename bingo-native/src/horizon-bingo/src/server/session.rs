@@ -858,7 +858,7 @@ impl Session {
         settle_pending(&mut rounds, self.cards.len(), || self.make_card(now));
         let changed = self.apply_rounds(rounds);
         for team in &changed {
-            self.send_new_card(host, team);
+            self.send_new_card(host, team, false);
         }
         for line in &notices {
             host.broadcast(line);
@@ -967,14 +967,14 @@ impl Session {
     }
 
     /// A team's new card: each of its members gets the card reset and the tiles of the card the team now plays.
-    fn send_new_card(&self, host: &mut dyn ServerHost, team: &str) {
+    fn send_new_card(&self, host: &mut dyn ServerHost, team: &str, notify: bool) {
         let online = host.players();
         for player in &online {
             if !self.viewed_teams(&online, player.uuid).iter().any(|&key| key == team) {
                 continue;
             }
             send(host, player.uuid, wire::card_reset());
-            if let Some(tiles) = self.tiles_for(&*host, team, false) {
+            if let Some(tiles) = self.tiles_for(&*host, team, notify) {
                 send(host, player.uuid, tiles);
             }
         }
@@ -1344,8 +1344,18 @@ impl Session {
             return Some(self.preview_view(Some(color)));
         }
         self.card_of(key)?;
-        let views = self.views_for(Some(key));
+        let mut views = self.views_for(Some(key));
+        let objective_squares = self.card_objectives(self.card_index_of(key)).unwrap_or_default();
+        let pictures: Vec<_> =
+            objective_squares.iter().map(|square| objectives::map_picture(&square.objective, &objectives::Tags::new())).collect();
+        for (view, (item, _)) in views.iter_mut().zip(&pictures) {
+            if !view.hidden {
+                view.item = item.clone();
+            }
+        }
         let none: &[usize] = &[];
+        // No other team's stripes after the game (`teamKeys` is empty in POSTGAME).
+        let postgame = self.game.status() == GameStatus::Postgame;
         let own: &[usize] = self.progress.get(key).map_or(none, |progress| progress.found.as_slice());
         let others = self.found_on(self.card_index_of(key));
         let squares: Vec<SquareState> = (0..CARD_SQUARES)
@@ -1359,7 +1369,17 @@ impl Session {
                 flash_since: self.flashes.flash_since(key, index),
             })
             .collect();
-        Some(map_items::card_view(Some(color), &views, &squares, self.rules.mode == Mode::Lockout))
+        let mut view = map_items::card_view(Some(color), &views, &squares, self.rules.mode == Mode::Lockout);
+        if postgame {
+            // The locks stay; the stripes are `teamKeys`.
+            view.tiles.iter_mut().for_each(|tile| tile.achieved_by.clear());
+        }
+        for (tile, (_, frame)) in view.tiles.iter_mut().zip(pictures) {
+            if !tile.hidden {
+                tile.decoration = frame;
+            }
+        }
+        Some(view)
     }
 
     /// The preview card as the lobby shows it: the card the round will play (same seed), with every square as a player
@@ -2298,7 +2318,8 @@ impl Session {
             squares.retain(|square| !replaced.contains(square));
         }
         for key in &teams {
-            self.send_new_card(host, key);
+            // The replaced squares are flagged, so the client blinks them in (`shouldNotify` in play).
+            self.send_new_card(host, key, true);
             self.send_score_to_all(host, key);
         }
     }

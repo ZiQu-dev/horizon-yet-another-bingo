@@ -391,3 +391,27 @@ fn after_a_reset_the_old_games_cards_leave_the_hud() {
     world.ticks(10);
     assert_eq!(world.shown(CAROL), [None], "only the new preview card");
 }
+
+#[test]
+fn replaced_goals_blink_in_on_the_card() {
+    let mut world = World::playing(&TWO, &["playto replace_goals", "goal items 3"]);
+    let first = world.items(ALICE, "bingo_red")[0].clone();
+    world.hold(ALICE, &[&first]);
+    let tile = &world.card(ALICE, "bingo_red").tiles[0];
+    assert_ne!(tile.id.as_deref(), Some(first.as_str()), "the scored goal is replaced");
+    // `shouldRenderReplacing`: the changed tile is left out of the card for the first half second.
+    let now = world.clients[&ALICE].state.now();
+    let item_at_first = |draws: &[Draw]| draws.iter().any(|draw| matches!(draw, Draw::Item { x, y, .. } if *x == 13.0 && *y == 23.0));
+    assert!(!item_at_first(&world.draw(ALICE, "bingo_red", now)));
+    assert!(item_at_first(&world.draw(ALICE, "bingo_red", now + 500)));
+}
+
+#[test]
+fn objective_squares_are_hidden_and_locked_like_items() {
+    // `objectives on` puts advancement and challenge squares on the card; `getTileState` treats them as any other.
+    let rules = ["objectives on", "mode hidden_items on", "mode lockout"];
+    let world = World::playing(&TWO, &rules);
+    let card = world.card(ALICE, "bingo_red");
+    assert_eq!(card.tiles.len(), 25);
+    assert!(card.tiles.iter().all(|tile| tile.is_hidden && tile.id.is_none() && tile.name.is_none() && tile.image.item.is_none()));
+}

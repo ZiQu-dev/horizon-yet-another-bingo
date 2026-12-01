@@ -250,6 +250,20 @@ pub fn update_team(
     newly
 }
 
+/// The picture an objective's square has on a map: the item drawn (none for an advancement or a statistic, whose
+/// pictures the port does not have) and the frame over it, as [`to_tile`] gives the client.
+pub fn map_picture(objective: &Objective, tags: &Tags) -> (Option<String>, crate::server::map_render::Decoration) {
+    use crate::server::map_render::Decoration as Frame;
+    match objective {
+        Objective::Item { item } => (Some(item.clone()), Frame::None),
+        Objective::OneOf { entries, .. } | Objective::AllOf { entries, .. } => {
+            (expand(entries, tags).first().map(|item| item.to_string()), Frame::MultiItem)
+        }
+        Objective::Inverse { of, .. } => (map_picture(of, tags).0, Frame::Forbidden),
+        Objective::Stats { .. } | Objective::Advancement { .. } => (None, Frame::Advancement),
+    }
+}
+
 /// The name of an objective for a tile's id and a `not` tile's text.
 pub fn describe(objective: &Objective) -> String {
     match objective {

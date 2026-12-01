@@ -222,14 +222,12 @@ pub fn card_view(team: Option<&str>, views: &[TileView], squares: &[SquareState]
         .enumerate()
         .map(|(index, view)| {
             let mut tile = MapTile::from_view(view);
-            if view.hidden {
-                return tile;
-            }
             let square = squares.get(index).cloned().unwrap_or_default();
-            tile.achieved = square.found;
+            // A hidden square still shows its lock and the other teams' stripes (`drawMapTile`).
+            tile.achieved = !view.hidden && square.found;
             tile.locked = lockout && !square.found && !square.achieved_by.is_empty();
             tile.achieved_by = square.achieved_by;
-            tile.flash_since = square.flash_since;
+            tile.flash_since = square.flash_since.filter(|_| !view.hidden);
             tile
         })
         .collect();
