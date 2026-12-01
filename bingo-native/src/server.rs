@@ -4,7 +4,7 @@
 use super::{MOD_ID, guarded, log};
 use horizon_bingo::lobby_world;
 use horizon_bingo::server::chat;
-use horizon_bingo::server::commands::{Command, chat_shortcut, parse, requires_op};
+use horizon_bingo::server::commands::{Command, OP_LEVEL, chat_shortcut, counts_as_operator, parse, requires_op};
 use horizon_bingo::server::game::GameOptions;
 use horizon_bingo::server::host::ServerHost;
 use horizon_bingo::server::lobby_scene;
@@ -36,8 +36,8 @@ use std::{
 const CHANNEL_PREFIX: &str = "yet-another-minecraft-bingo:";
 /// The command's first word, without its slash.
 const COMMAND: &str = "bingo";
-/// The operator level of the commands that change a game (the original asks for `CONFIGURE_GAME`).
-const OP_LEVEL: u8 = 2;
+/// Whether this process is a game client, so any server the mod runs in is its integrated server (set at registration).
+static CLIENT_PROCESS: AtomicBool = AtomicBool::new(false);
 /// The shortcuts a player or the console may type without `bingo`.
 const SHORTCUTS: [&str; 3] = ["join", "ready", "spectator"];
 /// The usages the mod registers, each with a line that parses to what it runs. The operator level comes from
@@ -260,13 +260,19 @@ fn online_name(host: &dyn mod_api::ServerHost, uuid: u128) -> Option<String> {
         .map(|p| p.name(host).unwrap_or_default())
 }
 
-/// Whether a player has the operator level the mod's operator commands need.
+/// What the process is, as registration says it: a client (its integrated server included) or a dedicated server.
+pub(crate) fn set_client_process(client: bool) {
+    CLIENT_PROCESS.store(client, Ordering::Relaxed);
+}
+
+/// Whether a player may run the mod's operator commands: anyone in single player (`counts_as_operator`), an operator on
+/// a dedicated server. The API's level is no use in single player: the world's own player is a guest of the server
+/// thread there, with level 0 even with cheats on (`player_permission_level`).
 // PORT-GAP: the API has no permission nodes, so the node `bingo.op` is read as operator level 2 (a permissions plugin
 // can no longer grant it on its own).
 fn is_op(host: &dyn mod_api::Host, uuid: u128) -> bool {
-    host.player(uuid)
-        .and_then(|p| p.permission_level(host))
-        .is_some_and(|level| level >= OP_LEVEL)
+    let level = host.player(uuid).and_then(|p| p.permission_level(host));
+    counts_as_operator(CLIENT_PROCESS.load(Ordering::Relaxed), level)
 }
 
 /// Horizon's `ServerHost` (the mod API) as the crate's `ServerHost`.
@@ -1124,7 +1130,9 @@ pub fn register_commands(commands: &mut Vec<mod_api::Command>) {
             ));
             continue;
         };
-        if requires_op(&command) {
+        // In single player the game's own level check would hide the command from the host (see `is_op`), so there the
+        // check is only `perform_command`'s.
+        if requires_op(&command) && !CLIENT_PROCESS.load(Ordering::Relaxed) {
             commands.push(mod_api::Command::op(usage, OP_LEVEL));
         } else {
             commands.push(mod_api::Command::new(usage));

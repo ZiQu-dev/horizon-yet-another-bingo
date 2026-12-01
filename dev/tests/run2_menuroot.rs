@@ -620,3 +620,23 @@ fn rules_and_card_are_fixed_while_a_start_waits_for_the_new_world() {
     world.command(ALICE, "difficulty hard");
     assert_eq!(*world.session.rules(), rules);
 }
+
+#[test]
+fn the_single_player_host_is_an_operator_without_cheats_and_a_dedicated_server_needs_one() {
+    use horizon_bingo::server::commands::counts_as_operator;
+    // `FallbackPermissionsApi`: `isSingleplayer || hasPermissionLevel(2)`. The engine reports level 0 for the
+    // single-player host, cheats or not.
+    assert!(counts_as_operator(true, Some(0)));
+    assert!(counts_as_operator(true, None));
+    assert!(!counts_as_operator(false, Some(0)));
+    assert!(!counts_as_operator(false, Some(1)));
+    assert!(!counts_as_operator(false, None));
+    assert!(counts_as_operator(false, Some(2)));
+    // So on a fresh single-player lobby the panel changes a rule and starts the game.
+    let mut world = World::new(&[(ALICE, "Alice")]);
+    let operator = counts_as_operator(true, Some(0));
+    assert!(matches!(world.click(ALICE, operator, Tile::Difficulty(1)), Seen::Ran(..)));
+    assert!(matches!(world.click(ALICE, operator, Tile::Start), Seen::Ran(..)));
+    world.tick(1);
+    assert!(world.playing());
+}

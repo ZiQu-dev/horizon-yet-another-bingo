@@ -655,7 +655,8 @@ fn read_keys(host: &dyn ClientHost, client: &mut BingoClient) {
 #[mod_api::horizon_mod]
 impl Hooks for Mod {
     /// The raw channels the crate uses, declared once: the server hears what the clients send on them.
-    fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+    fn register(&self, r: &mut dyn Registrar, cx: &RegistrationContext) {
+        server::set_client_process(cx.dist() == mod_api::Dist::Client);
         // The labels and the category are the original's translation keys (`bingo.keybind.*`, `key.category.*`).
         r.register_key_mapping(KeyRegistration::new("open_card", OPEN_CARD_KEY).label("bingo.keybind.open_card").category(KEY_CATEGORY));
         r.register_key_mapping(KeyRegistration::new("toggle_hud", UNBOUND_KEY).label("bingo.keybind.toggle_hud").category(KEY_CATEGORY));
