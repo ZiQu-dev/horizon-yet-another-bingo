@@ -2578,7 +2578,7 @@ impl Session {
             }
         }
         self.teams = teams;
-        self.send_ready_updates(host);
+        self.options_changed(host);
         self.say(texts::shuffle_success())
     }
 
@@ -2688,6 +2688,9 @@ impl Session {
                 "Time limit turned off".to_string()
             }
         };
+        if self.game.status() == GameStatus::Pregame {
+            self.options_changed(host);
+        }
         self.save_playing(host);
         answer
     }
@@ -2806,6 +2809,7 @@ impl Session {
             return "The card can be rerolled only before the game starts.".to_string();
         }
         self.seed = self.rng.next_u64();
+        self.options_changed(host);
         if let Some(player) = player {
             self.reroll_effect(host, player);
         }
@@ -2827,6 +2831,13 @@ impl Session {
         }
     }
 
+    /// The options changed before the game: the ready countdown starts over with nobody ready (`ReadyController`'s
+    /// `onChangeOptions`, which every button of the panel emits).
+    fn options_changed(&mut self, host: &mut dyn ServerHost) {
+        self.ready.clear();
+        self.send_ready_updates(host);
+    }
+
     /// Changes one round rule. Only before the game starts.
     fn set_rule(&mut self, host: &mut dyn ServerHost, change: impl FnOnce(&mut Options), what: &str) -> String {
         if self.game.status() != GameStatus::Pregame {
@@ -2834,6 +2845,7 @@ impl Session {
         }
         change(&mut self.rules);
         host.write_file(OPTIONS_FILE, &store::options_to_json(&self.rules));
+        self.options_changed(host);
         self.options_text()
     }
 

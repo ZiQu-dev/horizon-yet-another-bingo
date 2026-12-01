@@ -79,10 +79,14 @@ enum Seen {
 
 impl World {
     fn new(players: &[(u128, &str)]) -> Self {
+        Self::with_ready(players, ReadyOptions::default())
+    }
+
+    fn with_ready(players: &[(u128, &str)], ready: ReadyOptions) -> Self {
         let options = SessionOptions {
             seed: 7,
             game: GameOptions { countdown_secs: 0, time_limit_secs: None },
-            ready: ReadyOptions::default(),
+            ready,
             spread: None,
             ..SessionOptions::default()
         };
@@ -290,4 +294,81 @@ fn the_shuffle_tile_puts_players_on_the_count_of_teams() {
     let members = world.game()["members"].as_array().unwrap().clone();
     assert_eq!(members.len(), 2);
     assert_eq!(members[0]["team"], members[1]["team"], "one team: both on it");
+}
+
+#[test]
+fn each_difficulty_tile_gives_the_next_card_the_originals_tier_counts() {
+    // `TierLabel.DIFFICULTY_PRESETS`, S A B C D; the panel shows the first four.
+    let presets = [
+        (Tile::Difficulty(1), "medium", [0, 0, 3, 10, 12]),
+        (Tile::Difficulty(2), "hard", [0, 1, 5, 10, 9]),
+        (Tile::Difficulty(3), "extreme", [0, 5, 7, 7, 6]),
+        (Tile::Difficulty(0), "easy", [0, 0, 0, 9, 16]),
+    ];
+    let mut world = World::new(&[(ALICE, "Alice")]);
+    for (index, (tile, name, tiers)) in presets.into_iter().enumerate() {
+        if index == 3 {
+            // Easy is the default: leave it first, so the click is a change.
+            world.click(ALICE, true, Tile::Difficulty(2));
+        }
+        let before = world.panel();
+        let seen = world.click(ALICE, true, tile);
+        assert!(matches!(&seen, Seen::Ran(line, _) if *line == format!("difficulty {name}")), "{seen:?}");
+        assert_eq!(world.session.rules().tier_counts, tiers);
+        // Only the chosen tile is on (white with the filled diamond).
+        for other in 0..4 {
+            let on = world.tile_text(Tile::Difficulty(other)).contains("minecraft:white_concrete");
+            assert_eq!(on, Tile::Difficulty(other) == tile, "{name}: tile {other}");
+        }
+        assert!(!lobby_scene::refresh_commands(&before, &world.panel()).is_empty());
+        start(&mut world);
+        assert_eq!(world.card_tiers(), tiers, "{name}");
+        world.command(ALICE, "reset");
+        world.tick(1);
+    }
+}
+
+#[test]
+fn reroll_changes_the_card_of_the_next_game_and_keeps_its_difficulty() {
+    let card_after = |rerolls: usize| {
+        let mut world = World::new(&[(ALICE, "Alice")]);
+        world.click(ALICE, true, Tile::Difficulty(2));
+        for _ in 0..rerolls {
+            let seen = world.click(ALICE, true, Tile::Reroll);
+            assert!(matches!(&seen, Seen::Ran(line, _) if line == "reroll"), "{seen:?}");
+        }
+        start(&mut world);
+        assert_eq!(world.card_tiers(), [0, 1, 5, 10, 9]);
+        world.card_items()
+    };
+    let plain = card_after(0);
+    let once = card_after(1);
+    assert_ne!(plain, once);
+    assert_ne!(once, card_after(2));
+}
+
+/// Two players on two teams, one of them ready: the ready countdown runs.
+fn ready_lobby() -> World {
+    // A 20 s countdown (10 s once one of the two is ready): the default 600 s is 12 000 ticks a tile.
+    let ready = ReadyOptions { timer_secs: 20, ..ReadyOptions::default() };
+    let mut world = World::with_ready(&[(ALICE, "Alice"), (BOB, "Bob")], ready);
+    world.command(ALICE, "join red");
+    world.command(BOB, "join blue");
+    world.command(ALICE, "ready");
+    world
+}
+
+#[test]
+fn a_rule_tile_resets_the_ready_countdown() {
+    // `ReadyController`: `onChangeOptions { readyService.reset() }`, which every panel button emits.
+    for tile in [Tile::GoalMore, Tile::GoalKind, Tile::Difficulty(1), Tile::AutoShuffle, Tile::TeamsMore, Tile::Reroll, Tile::Shuffle, Tile::TimeMore] {
+        let mut world = ready_lobby();
+        // Two seconds before the end of the 10 s, the tile is clicked.
+        world.tick(8 * 20);
+        assert!(world.session.is_pregame());
+        let seen = world.click(ALICE, true, tile);
+        assert!(matches!(seen, Seen::Ran(..)), "{tile:?}: {seen:?}");
+        world.tick(4 * 20);
+        assert!(world.session.is_pregame(), "{tile:?}: the old countdown went on and started the game");
+    }
 }
