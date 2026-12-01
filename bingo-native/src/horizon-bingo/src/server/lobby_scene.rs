@@ -485,9 +485,11 @@ pub fn title_commands(name: &str, title: &Line, subtitle: &Line, color: Option<&
     ]
 }
 
-/// The console command that plays `sound` to the player called `name`, at their own place.
+/// The console command that plays `sound` to the player called `name`, at their own place. It runs as the player: a bare
+/// console `playsound` plays at the console's place (the overworld spawn) and only players of that level within 16
+/// blocks hear it, so nobody in the lobby would.
 pub fn sound_command(name: &str, sound: &str) -> String {
-    format!("playsound {sound} master {name}")
+    format!("execute as {name} at @s run playsound {sound} master @s ~ ~ ~")
 }
 
 /// The lodestone compass lock, when a player changes team.
