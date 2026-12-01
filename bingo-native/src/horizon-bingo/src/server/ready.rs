@@ -265,15 +265,76 @@ pub fn vote_for_id(id: u128) -> Option<VoteChoice> {
         .find(|&choice| vote_id(choice) == id)
 }
 
-/// The postgame `ready_timer_update_v2` for one viewer (`ReadyController.createVoteOptions`, `currentVote`): the options
-/// Next Round, Keep Playing (titled `keep_playing`, the resume text of the game) and Return to Lobby with their votes,
-/// the default vote pending (the original's `AUTO` picks the next round), and no timer. `votes` are the players' votes
-/// so far. The sneak-ready key stays off (`can_send_ready` false): this port has no postgame countdown for it to speed up.
+/// The countdown after a game (`ReadyTimerState` in POSTGAME): `nextRoundWhenReadySeconds`, 600 by default. The votes
+/// themselves are the session's; this holds the timer, the operator's lock and the last vote carried out.
+#[derive(Debug, Clone, Default)]
+pub struct PostgameTimer {
+    pub running: bool,
+    pub elapsed_ms: i64,
+    /// Set by `/ready cancel`: the timer stays off until someone votes again.
+    pub cancelled: bool,
+    /// An operator's vote: it is the pending one whatever the others chose.
+    pub operator: Option<VoteChoice>,
+    /// `previousPostgameVote`: the default when nobody has voted. Kept from one game to the next.
+    pub previous: Option<VoteChoice>,
+}
+
+/// `nextRoundWhenReadySeconds`.
+pub const POSTGAME_MILLIS: i64 = 600_000;
+
+impl PostgameTimer {
+    /// Stops the timer and drops the operator's lock (`ReadyTimerState.reset`); the votes are the caller's to clear.
+    pub fn reset(&mut self) {
+        *self = Self { previous: self.previous, ..Self::default() };
+    }
+
+    /// `ReadyTimerState.leadingVote`: the operator's vote, else the option with most votes, a tie going to the one voted
+    /// for first (`order`). `None` while nothing was ever voted for.
+    pub fn leading(&self, votes: &std::collections::BTreeMap<u128, VoteChoice>, order: &[VoteChoice]) -> Option<VoteChoice> {
+        let count = |wanted: VoteChoice| votes.values().filter(|&&vote| vote == wanted).count();
+        self.operator.or_else(|| {
+            let mut leading: Option<(VoteChoice, usize)> = None;
+            for &option in order {
+                if leading.is_none_or(|(_, most)| count(option) > most) {
+                    leading = Some((option, count(option)));
+                }
+            }
+            leading.map(|(option, _)| option)
+        })
+    }
+
+    /// `ReadyService.currentVote`: the leading vote, else the last one carried out, else the next round (`AUTO`).
+    pub fn current(&self, votes: &std::collections::BTreeMap<u128, VoteChoice>, order: &[VoteChoice]) -> VoteChoice {
+        self.leading(votes, order).or(self.previous).unwrap_or(VoteChoice::NextRound)
+    }
+
+    /// `ReadyTimerState.remainingTime`: the 600 s shortened by the share of online players who are ready (voted for the
+    /// leading option), less the time passed.
+    pub fn remaining_ms(&self, votes: &std::collections::BTreeMap<u128, VoteChoice>, order: &[VoteChoice], online: &[u128]) -> i64 {
+        let ready = ready_voters(self.leading(votes, order), votes, online) as f32;
+        let ratio = ready / (online.len().max(1) as f32);
+        ((1.0_f32 - ratio) * POSTGAME_MILLIS as f32) as i64 - self.elapsed_ms
+    }
+}
+
+/// How many of `online` voted for the leading option.
+pub fn ready_voters(leading: Option<VoteChoice>, votes: &std::collections::BTreeMap<u128, VoteChoice>, online: &[u128]) -> usize {
+    online.iter().filter(|uuid| leading.is_some() && votes.get(uuid).copied() == leading).count()
+}
+
+/// The postgame `ready_timer_update_v2` for one viewer (`ReadyController.update` and `createVoteOptions`): the options
+/// Next Round, Keep Playing (titled `keep_playing`, the resume text of the game) and Return to Lobby with their votes
+/// (once an operator voted, the others are offered only that option), the pending vote, the countdown and its lines.
+#[allow(clippy::too_many_arguments)]
 pub fn postgame_packet(
     viewer: u128,
+    is_operator: bool,
+    timer: &PostgameTimer,
     votes: &std::collections::BTreeMap<u128, VoteChoice>,
-    online: usize,
+    order: &[VoteChoice],
+    online: &[u128],
     keep_playing: texts::Line,
+    ready_command: &str,
 ) -> ReadyUpdatePacket {
     let option = |choice: VoteChoice, line: texts::Line| crate::ready_update::VoteOption {
         id: vote_id(choice),
@@ -281,23 +342,42 @@ pub fn postgame_packet(
         votes: votes.values().filter(|&&vote| vote == choice).count() as i32,
         is_selected: votes.get(&viewer) == Some(&choice),
     };
+    let leading = timer.leading(votes, order);
+    let current = timer.current(votes, order);
+    let is_ready = leading.is_some() && votes.get(&viewer).copied() == leading;
+    let ready = ready_voters(leading, votes, online);
+    let remaining = if timer.running { timer.remaining_ms(votes, order, online).max(0) } else { 0 };
+    let title = if is_ready {
+        timer.running.then(|| texts::players_ready(ready, online.len()))
+    } else {
+        Some(texts::ready_up_command(ready_command))
+    };
+    let subtitle = if timer.running {
+        texts::vote_time_remaining(current, &texts::clock_text(remaining))
+    } else {
+        texts::waiting_to_start()
+    };
     ReadyUpdatePacket {
-        is_running: false,
-        is_ready: votes.contains_key(&viewer),
+        is_running: timer.running,
+        is_ready,
         state: GameState { identifier: "postgame".to_owned(), status: GameStatus::Postgame },
-        remaining_millis: 0,
-        total_millis: 0,
-        ready_players: votes.len() as i32,
-        total_players: online as i32,
-        title: Some(Text::empty()),
-        subtitle: None,
-        can_send_ready: false,
-        vote_options: vec![
-            option(VoteChoice::NextRound, texts::next_round()),
-            option(VoteChoice::KeepPlaying, keep_playing),
-            option(VoteChoice::ReturnToLobby, texts::return_to_lobby()),
-        ],
-        vote_pending: Some(vote_id(VoteChoice::NextRound)),
+        remaining_millis: remaining,
+        total_millis: if timer.running { POSTGAME_MILLIS } else { 0 },
+        ready_players: ready as i32,
+        total_players: online.len() as i32,
+        title: Some(title.map_or_else(Text::empty, |line| line.text())),
+        subtitle: Some(subtitle.text()),
+        can_send_ready: true,
+        vote_options: [
+            (VoteChoice::NextRound, texts::next_round()),
+            (VoteChoice::KeepPlaying, keep_playing),
+            (VoteChoice::ReturnToLobby, texts::return_to_lobby()),
+        ]
+        .into_iter()
+        .filter(|(choice, _)| is_operator || timer.operator.is_none_or(|locked| locked == *choice))
+        .map(|(choice, line)| option(choice, line))
+        .collect(),
+        vote_pending: Some(vote_id(current)),
     }
 }
 

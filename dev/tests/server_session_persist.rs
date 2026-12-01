@@ -301,7 +301,7 @@ fn a_win_appends_one_history_line_and_a_forfeit_appends_the_next() {
     assert_eq!((alice.name.as_str(), alice.team.as_str(), alice.items), ("Alice", "bingo_red", 2));
 
     // Both players vote for the lobby, the next round is started and ended by the console: a forfeit, no winner.
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote lobby"), "Vote recorded (1 of 2 votes).");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote lobby"), "Alice is ready!");
     assert_eq!(run(&mut session, &mut host, Some(BOB), "vote lobby"), "The vote is over: back to the lobby.");
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "start"), "Starting the game...");
     assert_eq!(run(&mut session, &mut host, None, "end"), "Stopped the game!");
@@ -483,7 +483,7 @@ fn the_end_screen_carries_the_win_streak_best_time_and_items_of_each_viewer() {
     assert_eq!(bob.captured_items, Some(0));
 
     // Second round: 100 ticks (5000 ms), Alice wins again with 2 items.
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote lobby"), "Vote recorded (1 of 2 votes).");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote lobby"), "Alice is ready!");
     assert_eq!(run(&mut session, &mut host, Some(BOB), "vote lobby"), "The vote is over: back to the lobby.");
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "start"), "Starting the game...");
     let names = card_names(&mut host, ALICE);

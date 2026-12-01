@@ -43,7 +43,7 @@ const OP_LEVEL: u8 = 2;
 const SHORTCUTS: [&str; 3] = ["join", "ready", "spectator"];
 /// The usages the mod registers, each with a line that parses to what it runs. The operator level comes from
 /// `commands::requires_op`, so the rule lives in one place.
-const USAGES: [(&str, &str); 53] = [
+const USAGES: [(&str, &str); 60] = [
     ("bingo status", "status"),
     ("bingo book", "book"),
     ("bingo help", "help"),
@@ -51,6 +51,9 @@ const USAGES: [(&str, &str); 53] = [
     ("bingo spectator", "spectator"),
     ("bingo ready", "ready"),
     ("bingo ready cancel", "ready cancel"),
+    ("bingo ready next_round", "ready next_round"),
+    ("bingo ready keep_playing", "ready keep_playing"),
+    ("bingo ready lobby", "ready lobby"),
     ("bingo start", "start"),
     ("bingo start ignore_warnings", "start ignore_warnings"),
     ("bingo end", "end"),
@@ -111,6 +114,10 @@ const USAGES: [(&str, &str); 53] = [
     ),
     ("join <team:word>", "join Red"),
     ("ready", "ready"),
+    ("ready cancel", "ready cancel"),
+    ("ready next_round", "ready next_round"),
+    ("ready keep_playing", "ready keep_playing"),
+    ("ready lobby", "ready lobby"),
     ("spectator", "spectator"),
 ];
 /// The most console commands queued for the next server tick; more are dropped and logged.
@@ -1124,7 +1131,9 @@ pub fn register_commands(commands: &mut Vec<mod_api::Command>) {
             ));
             continue;
         };
-        if requires_op(&command) {
+        // Horizon takes a command's level from its first word, so a shortcut is open to all (`perform_command` checks
+        // the operator for what needs one): `ready cancel` must not close `ready` to the other players.
+        if requires_op(&command) && usage.starts_with(COMMAND) {
             commands.push(mod_api::Command::op(usage, OP_LEVEL));
         } else {
             commands.push(mod_api::Command::new(usage));

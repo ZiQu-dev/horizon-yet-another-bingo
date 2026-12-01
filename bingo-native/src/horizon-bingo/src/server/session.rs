@@ -27,7 +27,7 @@ use super::objectives::{self, Runtime};
 use super::options::{EndWhen, Goal, Mode, Options};
 use super::prefs::{self, Setting};
 use super::reroll_spam::{self, Effect, RerollSpam};
-use super::ready::{encode_update_v2, postgame_packet, vote_for_id, ReadyOptions, ReadyTimer};
+use super::ready::{encode_update_v2, postgame_packet, vote_for_id, PostgameTimer, ReadyOptions, ReadyTimer, TICK_MILLIS};
 use super::resume;
 use super::stats::{self, Captures};
 use super::store::{self, HistoryEntry, HistoryPlayer, HistoryTeam};
@@ -151,6 +151,8 @@ pub struct Session {
     votes: BTreeMap<u128, VoteChoice>,
     /// The options voted for, in the order each was first voted for: the original's tie goes to the first of them.
     vote_order: Vec<VoteChoice>,
+    /// The countdown of the postgame vote.
+    post: PostgameTimer,
     /// The end condition and win condition as they were before a resume changed them; a reset puts them back.
     resume_saved: Option<(EndWhen, WinCondition)>,
     /// Ticks with nobody online while a game runs, for the reset when everyone has left.
@@ -268,6 +270,7 @@ impl Session {
             reached: Vec::new(),
             votes: BTreeMap::new(),
             vote_order: Vec::new(),
+            post: PostgameTimer::default(),
             resume_saved: None,
             empty_ticks: 0,
             loaded: false,
@@ -1034,13 +1037,12 @@ impl Session {
         let Ok(packet) = ready else { return };
         let ready = packet.is_ready;
         if self.game.status() == GameStatus::Postgame {
-            if ready {
-                // The option the button stands for; none (or one this server did not offer) is the pending default.
-                let choice = packet.option_id.and_then(vote_for_id).unwrap_or(VoteChoice::NextRound);
-                self.vote(host, player, choice);
-                if self.game.status() == GameStatus::Postgame {
-                    self.send_vote_updates(host);
-                }
+            // The option the button stands for; none (or one this server did not offer) is the pending one.
+            let choice = ready.then(|| {
+                packet.option_id.and_then(vote_for_id).unwrap_or_else(|| self.post.current(&self.votes, &self.vote_order))
+            });
+            if let Err(line) = self.set_postgame_vote(host, player, choice) {
+                host.tell_line(player, &line);
             }
             return;
         }
@@ -1163,6 +1165,9 @@ impl Session {
         }
         let events = self.game.tick();
         self.dispatch(host, events);
+        if self.game.status() == GameStatus::Postgame {
+            self.tick_postgame(host);
+        }
         if self.game.status() == GameStatus::Playing && self.ticks % OBJECTIVE_POLL_TICKS == 0 {
             self.poll_objectives(host);
         }
@@ -1805,6 +1810,7 @@ impl Session {
         self.reached.clear();
         self.votes.clear();
         self.vote_order.clear();
+        self.post.reset();
         self.forfeit = false;
         self.end_reason = None;
         let players = host.players();
@@ -1863,8 +1869,18 @@ impl Session {
     fn send_vote_updates(&self, host: &mut dyn ServerHost) {
         let players = host.players();
         let keep_playing = resume::description(self.resume_choice(), self.options.extend_secs);
+        let online: Vec<u128> = players.iter().map(|player| player.uuid).collect();
         for player in &players {
-            let packet = postgame_packet(player.uuid, &self.votes, players.len(), keep_playing.clone());
+            let packet = postgame_packet(
+                player.uuid,
+                host.is_operator(player.uuid),
+                &self.post,
+                &self.votes,
+                &self.vote_order,
+                &online,
+                keep_playing.clone(),
+                READY_COMMAND,
+            );
             send(host, player.uuid, encode_update_v2(&packet));
         }
     }
@@ -2080,6 +2096,7 @@ impl Session {
         self.reached.clear();
         self.votes.clear();
         self.vote_order.clear();
+        self.post.reset();
         if let Some((end_when, win_condition)) = self.resume_saved.take() {
             self.rules.end_when = end_when;
             self.rules.win_condition = win_condition;
@@ -2604,12 +2621,18 @@ impl Session {
 
     /// `/bingo ready`: toggles the caller's ready flag.
     fn toggle_ready(&mut self, host: &mut dyn ServerHost, player: Option<u128>) -> String {
-        if self.game.status() != GameStatus::Pregame {
-            return "Ready is possible only before the game starts.".to_string();
+        if !matches!(self.game.status(), GameStatus::Pregame | GameStatus::Postgame) {
+            return "Ready is possible only before and after a game.".to_string();
         }
         let Some(player) = player else {
             return "Only a player can ready up.".to_string();
         };
+        if self.game.status() == GameStatus::Postgame {
+            let current = self.post.current(&self.votes, &self.vote_order);
+            let leading = self.post.leading(&self.votes, &self.vote_order);
+            let ready = leading.is_none() || self.votes.get(&player).copied() != leading;
+            return self.postgame_answer(host, player, ready.then_some(current));
+        }
         let ready = !self.ready.is_ready(player);
         match self.set_player_ready(host, player, ready) {
             Ok(()) => {
@@ -2664,11 +2687,22 @@ impl Session {
 
     /// `/bingo ready cancel`: stops the ready timer and keeps it from starting again until someone is ready.
     fn cancel_ready(&mut self, host: &mut dyn ServerHost) -> String {
-        if self.game.status() != GameStatus::Pregame {
-            return "The ready timer can be cancelled only before the game starts.".to_string();
+        match self.game.status() {
+            GameStatus::Pregame => {
+                self.ready.cancel();
+                self.send_ready_updates(host);
+            }
+            GameStatus::Postgame => {
+                if self.post.running {
+                    self.post.reset();
+                    self.post.cancelled = true;
+                    self.votes.clear();
+                    self.vote_order.clear();
+                }
+                self.send_vote_updates(host);
+            }
+            _ => return "The ready timer can be cancelled only before or after a game.".to_string(),
         }
-        self.ready.cancel();
-        self.send_ready_updates(host);
         self.say(texts::ready_cancelled())
     }
 
@@ -2906,52 +2940,112 @@ impl Session {
         text
     }
 
-    /// `/bingo vote`: only in Postgame. When every online player who plays has voted, the option with most votes
-    /// is carried out (a tie goes to the next round, then keep playing).
+    /// `/bingo vote` (the original's `/ready next_round|keep_playing|lobby`): only in Postgame.
     fn vote(&mut self, host: &mut dyn ServerHost, player: u128, choice: VoteChoice) -> String {
         if self.game.status() != GameStatus::Postgame {
             return "Voting is possible only after the game ends.".to_string();
         }
-        self.votes.insert(player, choice);
-        if !self.vote_order.contains(&choice) {
-            self.vote_order.push(choice);
+        self.postgame_answer(host, player, Some(choice))
+    }
+
+    /// Sets the player's vote (`None` takes it back) and words the answer: ready or not, or the action it carried out.
+    fn postgame_answer(&mut self, host: &mut dyn ServerHost, player: u128, choice: Option<VoteChoice>) -> String {
+        let name = player_name(&*host, player);
+        match self.set_postgame_vote(host, player, choice) {
+            Ok(Some(done)) => done,
+            Ok(None) => self.say(if choice.is_some() { texts::ready_true(&name) } else { texts::ready_false(&name) }),
+            Err(line) => self.say(line),
         }
-        let voters: Vec<u128> = host
-            .players()
-            .iter()
-            .map(|p| p.uuid)
-            .filter(|&uuid| !self.teams.is_spectator(uuid))
-            .collect();
-        if !voters.is_empty() && voters.iter().all(|uuid| self.votes.contains_key(uuid)) {
-            let count = |wanted: VoteChoice| voters.iter().filter(|uuid| self.votes.get(uuid) == Some(&wanted)).count();
-            // The option with the most votes; a tie goes to the option voted for first (the original's `leadingVote` is
-            // the first of the largest in a map that keeps the order its options were first voted for). Votes restored
-            // from a save have no order, so the original's `AUTO` order stands in: next round, keep playing, lobby.
-            let fallback = [VoteChoice::NextRound, VoteChoice::KeepPlaying, VoteChoice::ReturnToLobby];
-            let mut winner = None;
-            for &option in self.vote_order.iter().chain(fallback.iter()) {
-                if winner.is_none_or(|(_, most)| count(option) > most) {
-                    winner = Some((option, count(option)));
+    }
+
+    /// `ReadyService.setReady` after the game: a vote starts the countdown, an operator's vote is the pending one for
+    /// everybody and drops the other votes, and a countdown that this empties runs at once. Returns what the countdown
+    /// carried out, if it ran.
+    fn set_postgame_vote(
+        &mut self,
+        host: &mut dyn ServerHost,
+        player: u128,
+        choice: Option<VoteChoice>,
+    ) -> Result<Option<String>, Line> {
+        if choice.is_some() && !self.post.running {
+            self.post.running = true;
+            self.post.elapsed_ms = 0;
+            self.post.cancelled = false;
+        }
+        if !self.post.running {
+            return Err(texts::ready_not_running());
+        }
+        match choice {
+            Some(choice) => {
+                self.votes.insert(player, choice);
+                if !self.vote_order.contains(&choice) {
+                    self.vote_order.push(choice);
                 }
             }
-            let winner = winner.map_or(VoteChoice::NextRound, |(option, _)| option);
-            if winner == VoteChoice::NextRound {
+            None => {
+                self.votes.remove(&player);
+            }
+        }
+        if host.is_operator(player) {
+            self.post.operator = choice;
+            for other in host.players() {
+                if self.votes.get(&other.uuid).copied() != choice {
+                    self.votes.remove(&other.uuid);
+                }
+            }
+        }
+        let done = self.run_due_vote(host);
+        if done.is_none() {
+            self.send_vote_updates(host);
+        }
+        Ok(done)
+    }
+
+    /// One tick of the postgame countdown: it starts once someone online is ready (`nextRoundWhenReadyWaitsForFirstVote`),
+    /// counts, and carries out the pending vote when it runs out.
+    fn tick_postgame(&mut self, host: &mut dyn ServerHost) {
+        if !self.post.running {
+            let leading = self.post.leading(&self.votes, &self.vote_order);
+            let voted = host.players().iter().any(|p| leading.is_some() && self.votes.get(&p.uuid).copied() == leading);
+            if !voted || self.post.cancelled {
+                return;
+            }
+            self.post.running = true;
+            self.post.elapsed_ms = 0;
+        } else {
+            self.post.elapsed_ms += TICK_MILLIS;
+        }
+        if self.run_due_vote(host).is_none() && self.ticks % 10 == 0 {
+            self.send_vote_updates(host);
+        }
+    }
+
+    /// Carries out the pending vote once the countdown has run out; `None` while it has time left.
+    fn run_due_vote(&mut self, host: &mut dyn ServerHost) -> Option<String> {
+        let online: Vec<u128> = host.players().iter().map(|p| p.uuid).collect();
+        if !self.post.running || online.is_empty() || self.post.remaining_ms(&self.votes, &self.vote_order, &online) > 0 {
+            return None;
+        }
+        let winner = self.post.current(&self.votes, &self.vote_order);
+        self.post.reset();
+        self.post.previous = Some(winner);
+        Some(match winner {
+            VoteChoice::NextRound => {
                 // The original's NEXT_ROUND: reset the round, then start it at once, ignoring the warnings.
                 let events = self.game.reset();
                 self.dispatch(host, events);
-                return match self.start_game(host, true) {
+                match self.start_game(host, true) {
                     Ok(()) => self.say(texts::vote_starts_next_round()),
                     Err(error) => error,
-                };
+                }
             }
-            if winner == VoteChoice::KeepPlaying {
-                return self.resume(host);
+            VoteChoice::KeepPlaying => self.resume(host),
+            VoteChoice::ReturnToLobby => {
+                let events = self.game.reset();
+                self.dispatch(host, events);
+                "The vote is over: back to the lobby.".to_string()
             }
-            let events = self.game.reset();
-            self.dispatch(host, events);
-            return "The vote is over: back to the lobby.".to_string();
-        }
-        format!("Vote recorded ({} of {} votes).", self.votes.len().min(voters.len()), voters.len())
+        })
     }
 
     /// `/bingo resume`: Postgame back to Playing. A condition that would end the game again at once is turned off.
@@ -2975,7 +3069,9 @@ impl Session {
                     resume::Resume::KeepPlaying | resume::Resume::IncreaseTimeLimit => {}
                 }
                 self.votes.clear();
-        self.vote_order.clear();
+                self.vote_order.clear();
+                self.post.reset();
+                self.post.previous = Some(VoteChoice::KeepPlaying);
                 self.dispatch(host, events);
                 self.save_playing(host);
                 "The game continues.".to_string()

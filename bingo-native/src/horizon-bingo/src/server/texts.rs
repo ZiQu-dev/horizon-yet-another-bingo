@@ -253,6 +253,17 @@ pub fn starting_in(clock: &str) -> Line {
     Line::new("bingo.lobby.vote.starting_time_remaining", "Starting in %s", &[clock])
 }
 
+/// The postgame countdown's line for the vote that is pending (`VoteType.timeRemainingKey`).
+pub fn vote_time_remaining(choice: super::commands::VoteChoice, clock: &str) -> Line {
+    use super::commands::VoteChoice;
+    let (key, english) = match choice {
+        VoteChoice::NextRound => ("bingo.lobby.vote.next_round_time_remaining", "Next round in %s"),
+        VoteChoice::KeepPlaying => ("bingo.lobby.vote.resuming_time_remaining", "Resuming game in %s"),
+        VoteChoice::ReturnToLobby => ("bingo.lobby.vote.leaving_time_remaining", "Leaving in %s"),
+    };
+    Line::new(key, english, &[clock])
+}
+
 /// `Waiting to start...`: the countdown line while the timer does not run.
 pub fn waiting_to_start() -> Line {
     Line::new("bingo.game.waiting_to_start", "Waiting to start...", &[])

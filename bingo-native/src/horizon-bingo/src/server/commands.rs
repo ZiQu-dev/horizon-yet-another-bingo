@@ -177,6 +177,10 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "ready" => match args.as_slice() {
             [] => Ok(Command::Ready),
             [option] if option.eq_ignore_ascii_case("cancel") => Ok(Command::ReadyCancel),
+            // The original's postgame votes (`ReadyCommand`).
+            [option] if option.eq_ignore_ascii_case("next_round") => Ok(Command::Vote(VoteChoice::NextRound)),
+            [option] if option.eq_ignore_ascii_case("keep_playing") => Ok(Command::Vote(VoteChoice::KeepPlaying)),
+            [option] if option.eq_ignore_ascii_case("lobby") => Ok(Command::Vote(VoteChoice::ReturnToLobby)),
             [option] => Err(format!("Unknown option '{option}' for ready. Usage: ready [cancel]")),
             _ => Err("Too many arguments for 'ready'. Usage: ready [cancel]".to_string()),
         },

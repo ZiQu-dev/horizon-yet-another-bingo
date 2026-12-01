@@ -200,3 +200,74 @@ fn an_operator_taking_ready_back_clears_everyones_and_an_option_change_resets_th
     assert!(!screen.is_ready);
     assert!(screen.remaining_millis > 599_000, "the countdown began again: {}", screen.remaining_millis);
 }
+
+/// Two players on their teams in a game that Alice (an operator) started and ended.
+fn ended_game(players: &[(u128, &str, &str)]) -> Server {
+    let mut s = Server::new();
+    for (uuid, name, team) in players {
+        s.connect(*uuid, name);
+        s.pad(*uuid, team);
+    }
+    s.run(ALICE, "start");
+    s.ticks(5);
+    s.run(ALICE, "end");
+    s.ticks(5);
+    assert!(s.session.is_postgame());
+    s
+}
+
+const THREE: [(u128, &str, &str); 3] = [(ALICE, "Alice", "bingo_red"), (BOB, "Bob", "bingo_blue"), (CAROL, "Carol", "bingo_green")];
+
+#[test]
+fn a_split_vote_waits_for_the_countdown_and_then_takes_the_leading_one() {
+    let mut s = ended_game(&THREE);
+    s.ticks(100);
+    assert!(!s.ready_screen(BOB).is_running, "the countdown waits for the first vote");
+    assert_eq!(s.run(BOB, "ready lobby"), "Bob is ready!");
+    s.run(CAROL, "ready next_round");
+    s.ticks(10);
+    // One of three ready for the leading vote (lobby, voted first): 400 s.
+    let screen = s.ready_screen(ALICE);
+    assert!(screen.is_running);
+    assert!((399_000..=400_000).contains(&screen.remaining_millis), "{}", screen.remaining_millis);
+    assert!(s.session.is_postgame());
+    s.ticks(20 * 400);
+    assert!(s.session.is_pregame(), "back in the lobby when the time is up");
+}
+
+#[test]
+fn everyone_ready_in_postgame_runs_the_pending_vote_at_once_and_a_second_ready_takes_it_back() {
+    let mut s = ended_game(&THREE[..2]);
+    s.run(ALICE, "ready");
+    assert!(s.ready_screen(BOB).is_running);
+    assert_eq!(s.run(ALICE, "ready"), "Alice is no longer ready!");
+    s.packet(ALICE, true, None);
+    s.packet(BOB, true, None);
+    assert!(s.playing(), "the default is the next round");
+}
+
+#[test]
+fn spectators_count_in_the_postgame_vote() {
+    let mut s = ended_game(&THREE[..2]);
+    s.connect(CAROL, "Carol");
+    s.run(ALICE, "ready lobby");
+    s.run(BOB, "ready lobby");
+    assert!(s.session.is_postgame(), "two of three: a third of the time is left");
+    s.run(CAROL, "ready lobby");
+    assert!(s.session.is_pregame());
+}
+
+#[test]
+fn an_operators_vote_locks_the_choice_and_ready_cancel_stops_the_countdown() {
+    let mut s = ended_game(&THREE);
+    s.host.operators.push(ALICE);
+    s.run(BOB, "ready lobby");
+    s.run(ALICE, "ready next_round");
+    let offered: Vec<i32> = s.ready_screen(BOB).vote_options.iter().map(|o| o.votes).collect();
+    assert_eq!(offered, [1], "only the operator's option, and the others' votes are dropped");
+    assert_eq!(s.ready_screen(ALICE).vote_options.len(), 3);
+    assert_eq!(s.run(ALICE, "ready cancel"), "Cancelled the ready-up timer!");
+    s.ticks(20 * 700);
+    assert!(s.session.is_postgame());
+    assert!(!s.ready_screen(BOB).is_running);
+}

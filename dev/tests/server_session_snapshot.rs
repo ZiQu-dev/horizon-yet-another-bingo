@@ -455,7 +455,7 @@ fn every_phase_round_trips_through_the_snapshot() {
     let playing = session.snapshot_json();
     assert_eq!(serde_json::from_str::<Value>(&playing).unwrap()["phase"], "Playing");
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "end"), "Stopped the game!");
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote keep"), "Vote recorded (1 of 2 votes).");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote keep"), "Alice is ready!");
     let postgame = session.snapshot_json();
     let postgame_value: Value = serde_json::from_str(&postgame).unwrap();
     assert_eq!(postgame_value["phase"], "Postgame");
