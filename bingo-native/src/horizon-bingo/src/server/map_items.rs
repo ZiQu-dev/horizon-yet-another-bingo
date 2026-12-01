@@ -192,6 +192,11 @@ impl Flashes {
         self.by_team.get(team)?.get(&square).copied()
     }
 
+    /// Whether a flash of `length` ticks ends at `tick`.
+    pub fn ended_at(&self, tick: u64, length: u64) -> bool {
+        self.by_team.values().flat_map(BTreeMap::values).any(|&since| since + length == tick)
+    }
+
     /// Clears every flash, at the start of a round.
     pub fn clear(&mut self) {
         self.by_team.clear();

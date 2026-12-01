@@ -9,7 +9,7 @@ use horizon_bingo::card_tile::TierLabel;
 use horizon_bingo::display_cards::{CardDisplayPacket, PlayerProfile};
 use horizon_bingo::game_over::{GameOverPacket, ScoreRanking};
 use horizon_bingo::game_status::{GameStatusPacket, JavaDuration};
-use horizon_bingo::open_card::CardOpenPacket;
+use horizon_bingo::text_plain::flatten;
 use horizon_bingo::ready_update::ReadyUpdatePacket;
 use horizon_bingo::score_update::{ScoredItemPacket, TeamScore};
 use horizon_bingo::server::card_gen::{generate_card, load_pool, DEFAULT_DISTRIBUTION};
@@ -295,17 +295,17 @@ fn full_game_from_start_to_game_over() {
     for who in [ALICE, BOB] {
         assert_eq!(count(&begin, who, "display_cards"), 1);
         assert_eq!(count(&begin, who, "update_card_tiles"), 1);
-        assert_eq!(count(&begin, who, "open_card"), 1);
+        assert_eq!(count(&begin, who, "open_card"), 0, "the original opens no screen at the start");
         assert_eq!(count(&begin, who, "score_update"), 1);
     }
-    assert_eq!(begin.len(), 12, "6 packets for each of 2 players");
+    assert_eq!(begin.len(), 10, "5 packets for each of 2 players");
 
     let display = decode(&only(&begin, ALICE, "display_cards"), CardDisplayPacket::read).unwrap();
     assert_eq!(display.display.len(), 1);
     assert_eq!(display.display[0].0.as_deref(), Some("bingo_red"));
     let team = &display.display[0].1;
     assert_eq!(team.team_color.as_deref(), Some("RED"));
-    assert_eq!(team.team_name, Some(Text::plain("Red")));
+    assert_eq!(flatten(team.team_name.as_ref().unwrap(), &|_| None), "Red Team");
     assert_eq!(
         team.players,
         vec![
@@ -318,8 +318,6 @@ fn full_game_from_start_to_game_over() {
     let names = check_fresh_card(&tiles_of(&card_for_alice), "bingo_red");
     assert_eq!(only(&begin, BOB, "update_card_tiles"), card_for_alice, "both see the same card");
 
-    let open = decode(&only(&begin, ALICE, "open_card"), CardOpenPacket::read).unwrap();
-    assert_eq!(open.team_key.as_deref(), Some("bingo_red"));
     assert_eq!(score_of(&only(&begin, ALICE, "score_update")).score, TeamScore { items: 0, lines: 0, cards: 0 });
 
     // 100 ticks of play, then Alice holds the whole top row: one line, so the game ends.
@@ -335,9 +333,11 @@ fn full_game_from_start_to_game_over() {
 
     let finish = host.take();
     let broadcasts = host.take_broadcasts();
-    assert_eq!(count(&finish, ALICE, "update_card_tiles"), 1);
-    assert_eq!(count(&finish, BOB, "update_card_tiles"), 1);
-    assert!(tiles_of(&only(&finish, ALICE, "update_card_tiles")).should_notify, "the find is announced");
+    // The tiles of the find, then again as the postgame view (`CardViewService.sendUpdatePackets` on the state change).
+    assert_eq!(count(&finish, ALICE, "update_card_tiles"), 2);
+    assert_eq!(count(&finish, BOB, "update_card_tiles"), 2);
+    let first = finish.iter().find(|s| s.player == ALICE && s.path == "update_card_tiles").unwrap();
+    assert!(tiles_of(&first.payload).should_notify, "the find is announced");
     assert_eq!(count(&finish, ALICE, "score_update"), 1);
     assert_eq!(count(&finish, BOB, "score_update"), 1);
     let score = score_of(&only(&finish, BOB, "score_update"));
@@ -362,7 +362,7 @@ fn full_game_from_start_to_game_over() {
         assert!(!over.is_update, "the end screen opens");
         assert_eq!(over.scores, vec![ranking(0, "bingo_red", "Red", 5, 1, 1, "PT5S")]);
     }
-    assert_eq!(finish.len(), 10, "tiles, score, game status, end screen and the vote options for each of 2 players");
+    assert_eq!(finish.len(), 14, "tiles, score, game status, end screen, vote options and the postgame card view (titles and tiles) for each of 2 players");
     assert!(run(&mut session, &mut host, None, "status").contains("Postgame"));
 
     // After the end, nothing more: ticks and further finds are silent and nothing is announced.
@@ -535,8 +535,6 @@ fn a_player_who_joins_during_play_gets_the_current_game_and_a_leaver_keeps_their
     assert!(back.iter().all(|s| s.player == BOB), "only the returning player is sent to");
     assert_eq!(count(&back, BOB, "game_status"), 1);
     assert_eq!(count(&back, BOB, "display_cards"), 1);
-    assert_eq!(count(&back, BOB, "open_card"), 1);
-    assert_eq!(decode(&only(&back, BOB, "open_card"), CardOpenPacket::read).unwrap().team_key.as_deref(), Some("bingo_red"));
     let tiles = tiles_of(&only(&back, BOB, "update_card_tiles"));
     assert!(!tiles.should_notify);
     assert_eq!(names_of(&tiles), names, "the same card");
@@ -547,13 +545,12 @@ fn a_player_who_joins_during_play_gets_the_current_game_and_a_leaver_keeps_their
     let display = decode(&only(&back, BOB, "display_cards"), CardDisplayPacket::read).unwrap();
     assert_eq!(display.display[0].1.players.len(), 2);
 
-    // Carol is new and on no team: she sees the teams and the score, but no tiles, and no card of her own.
+    // Carol is new and on no team: she sees the teams, their cards and the score (`CardViewService.isViewingSpectatorCards`).
     host.online.push(player(CAROL, "Carol"));
     session.on_join(&mut host, &player(CAROL, "Carol"));
     let joined = host.take();
     assert_eq!(count(&joined, CAROL, "display_cards"), 1);
-    assert_eq!(count(&joined, CAROL, "update_card_tiles"), 0);
-    assert_eq!(decode(&only(&joined, CAROL, "open_card"), CardOpenPacket::read).unwrap().team_key, None);
+    assert_eq!(count(&joined, CAROL, "update_card_tiles"), 1);
     assert!(!score_of(&only(&joined, CAROL, "score_update")).is_viewer_on_team);
 }
 

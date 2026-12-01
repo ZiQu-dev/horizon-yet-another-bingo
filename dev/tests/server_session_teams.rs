@@ -216,8 +216,6 @@ fn two_teams_share_one_card_and_each_sees_the_others_finds_as_taken_by_them() {
     assert_eq!(bob.display[0].1.team_color.as_deref(), Some("BLUE"));
     assert_eq!(bob.display[0].1.players.iter().map(|p| p.uuid).collect::<Vec<_>>(), [BOB]);
 
-    assert_eq!(decode(&only(&begin, ALICE, "open_card"), CardOpenPacket::read).unwrap().team_key.as_deref(), Some("bingo_red"));
-    assert_eq!(decode(&only(&begin, BOB, "open_card"), CardOpenPacket::read).unwrap().team_key.as_deref(), Some("bingo_blue"));
     let alice_tiles = tiles_of(&only(&begin, ALICE, "update_card_tiles"));
     let bob_tiles = tiles_of(&only(&begin, BOB, "update_card_tiles"));
     assert_eq!(alice_tiles.team_key.as_deref(), Some("bingo_red"));
@@ -324,11 +322,10 @@ fn a_player_on_no_team_blocks_the_start_until_ignore_warnings_makes_them_a_spect
     assert_eq!(commands.iter().filter(|c| c.starts_with("team ")).count(), 6, "Carol is not added to any team");
     assert!(commands.contains(&"gamemode spectator Carol".to_string()), "Carol watches in spectator mode");
 
-    // Carol watches: both teams, no tiles, no card of her own, and no team in her scores.
+    // Carol watches: both teams with their cards, and no team in her scores.
     let begin = host.take();
     assert_eq!(decode(&only(&begin, CAROL, "display_cards"), CardDisplayPacket::read).unwrap().display.len(), 2);
-    assert_eq!(count(&begin, CAROL, "update_card_tiles"), 0);
-    assert_eq!(decode(&only(&begin, CAROL, "open_card"), CardOpenPacket::read).unwrap().team_key, None);
+    assert_eq!(count(&begin, CAROL, "update_card_tiles"), 2);
     assert!(payloads(&begin, CAROL, "score_update").iter().all(|p| !score_of(p).is_viewer_on_team));
 }
 
