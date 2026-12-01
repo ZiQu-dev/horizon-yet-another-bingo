@@ -1173,6 +1173,10 @@ impl Session {
         if self.game.status() == GameStatus::Playing && self.ticks % OBJECTIVE_POLL_TICKS == 0 {
             self.poll_objectives(host);
         }
+        // The original sends the status on every update of a game in play; the times show whole seconds, so once a second.
+        if self.game.status() == GameStatus::Playing && self.game.elapsed_ms() > 0 && self.game.elapsed_ms() % 1000 == 0 {
+            send_all(host, self.game_status());
+        }
         if self.game.status() == GameStatus::Playing && self.ticks % 10 == 0 {
             self.send_boss_bars(host);
         }
@@ -2120,8 +2124,11 @@ impl Session {
         self.send_ready_updates(host);
     }
 
+    /// `GameStatusController.sendGameStatus`: there is no time in game before play begins (the client then shows
+    /// `Waiting to start...`); the time left is the whole limit until then.
     fn game_status(&self) -> (&'static str, Vec<u8>) {
-        wire::game_status(Some(self.game.elapsed_ms()), self.game.remaining_ms())
+        let started = matches!(self.game.status(), GameStatus::Playing | GameStatus::Postgame);
+        wire::game_status(started.then(|| self.game.elapsed_ms()), self.game.remaining_ms())
     }
 
     /// Score of a team. A team with no progress yet has none. In a `ReplaceGoals` round the score is the total: the
@@ -2447,16 +2454,25 @@ impl Session {
             .collect()
     }
 
-    /// The boss bar of each team member online, with the time left, every 10 ticks while the game has a time limit.
+    /// The boss bar of each team member online, every 10 ticks of play (`BossBarController`): the time left (or that
+    /// there is no limit) and the goal. The bar empties as a time limit runs, and stays empty without one.
     fn send_boss_bars(&mut self, host: &mut dyn ServerHost) {
-        let Some(remaining) = self.game.remaining_ms() else { return };
-        let total = remaining + self.game.elapsed_ms();
-        if total <= 0 {
-            return;
-        }
-        let progress = (remaining as f32 / total as f32).clamp(0.0, 1.0);
-        let seconds = remaining / 1000;
-        let title = format!("{:02}:{:02} left", seconds / 60, seconds % 60);
+        let (progress, time) = match self.game.remaining_ms() {
+            Some(remaining) => {
+                let total = remaining + self.game.elapsed_ms();
+                if total <= 0 {
+                    return;
+                }
+                let time = match remaining {
+                    0 => "(Game Over)".to_string(),
+                    left => texts::duration_text(left),
+                };
+                ((remaining as f32 / total as f32).clamp(0.0, 1.0), time)
+            }
+            None => (0.0, "(No Time Limit)".to_string()),
+        };
+        let goal = super::sidebar::english(&[super::sidebar::goal_part(&self.sidebar_facts(&host.players()))]);
+        let title = texts::bossbar_title(&time, &goal).render();
         let online: Vec<u128> = host.players().iter().map(|player| player.uuid).collect();
         for key in self.teams.teams() {
             let id = format!("bingo:{key}");
@@ -2740,6 +2756,8 @@ impl Session {
                 "Time limit turned off".to_string()
             }
         };
+        // `OptionsChangedEvent`: the clients' time follows.
+        send_all(host, self.game_status());
         self.save_playing(host);
         answer
     }

@@ -374,7 +374,7 @@ fn feature_icons(features: Features) -> Vec<&'static str> {
 
 /// The goal (`formatCardGoals`): `Full Card` or a count of items or lines, then ` +N` for the cards still to play, and
 /// ` + ∞` for an infinite game.
-fn goal_part(facts: &Facts) -> Part {
+pub(super) fn goal_part(facts: &Facts) -> Part {
     // `BingoGoal.isFullCard`, and no full card when goals are replaced (`supportsFullCard`).
     let full_card = !facts.replace_goals
         && match facts.goal {

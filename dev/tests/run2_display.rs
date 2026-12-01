@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use horizon_bingo::card_draw::{draw_card, CardView, Draw, ItemNames, TeamColors, TILE_ACHIEVED, TILE_FLASHING};
 use horizon_bingo::client::BingoClient;
+use horizon_bingo::screen_end::status_lines;
 use horizon_bingo::server::game::GameOptions;
 use horizon_bingo::server::host::ServerHost;
 use horizon_bingo::server::ready::ReadyOptions;
@@ -303,4 +304,46 @@ fn the_game_opens_no_card_screen_by_itself() {
     world.session.command(&mut world.host, Some(ALICE), "start ignore_warnings");
     world.session.tick(&mut world.host);
     assert!(!world.host.sent.iter().any(|(_, path, _)| path == "open_card"));
+}
+
+/// The lines the card screen's status widget shows (`MessageHistoryWidget.resize`).
+fn status(world: &World, player: u128) -> Vec<String> {
+    status_lines(world.clients[&player].state.game_status.as_ref(), &|_| None)
+        .iter()
+        .map(|line| line.runs.iter().map(|run| run.text.as_str()).collect())
+        .collect()
+}
+
+#[test]
+fn the_card_screens_time_and_the_boss_bar_run_down_with_a_time_limit() {
+    let mut world = World::lobby(&TWO, &["timelimit 30", "prefs bossbar on"]);
+    world.session.on_join(&mut world.host, &Player { uuid: CAROL, name: "Carol".to_string() });
+    world.deliver();
+    // Before play: the whole limit, and `Waiting to start...` since there is no time in game.
+    assert_eq!(status(&world, CAROL), ["Time left: 30m 00s", "Waiting to start..."]);
+    world.session.command(&mut world.host, Some(ALICE), "start ignore_warnings");
+    world.ticks(1);
+    // 30 minutes less 2 seconds.
+    world.ticks(40);
+    assert_eq!(status(&world, ALICE), ["Time left: 29m 58s"]);
+    // The timer packet floors the time left: one tick past the second it is 1797.
+    assert_eq!(world.clients[&ALICE].state.timer_seconds, Some(1797));
+    let (_, title, progress, visible) = world.host.bars.iter().rev().find(|bar| bar.0 == ALICE).unwrap().clone();
+    assert!(visible && title.starts_with("Time Remaining: 29m 5") && title.contains(" or 1 line"), "{title}");
+    assert!(progress > 0.998 && progress < 1.0, "{progress}");
+}
+
+#[test]
+fn without_a_time_limit_the_time_counts_up_and_the_bar_says_there_is_none() {
+    // The bar is off by default (`PlayerSettings.bossbar = false`).
+    let mut world = World::playing(&TWO, &[]);
+    world.ticks(20);
+    assert!(world.host.bars.is_empty());
+    world.session.command(&mut world.host, Some(ALICE), "prefs bossbar on");
+    world.ticks(40);
+    assert_eq!(status(&world, ALICE), ["Time: 00m 03s"]);
+    assert_eq!(world.clients[&ALICE].state.timer_seconds, None);
+    let (_, title, progress, _) = world.host.bars.iter().rev().find(|bar| bar.0 == ALICE).unwrap().clone();
+    assert_eq!(title, "Time Remaining: (No Time Limit) or 1 line");
+    assert_eq!(progress, 0.0);
 }
