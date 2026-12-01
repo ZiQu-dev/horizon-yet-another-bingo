@@ -351,6 +351,11 @@ impl ServerHost for ServerAdapter<'_> {
         }
     }
 
+    fn command_result(&mut self, line: &str) -> Option<i32> {
+        // Run at once. 1 for a command that worked, 0 for one that failed: the count itself is not read.
+        Some(i32::from(self.host.commands().run_command_with_output(line).success))
+    }
+
     fn set_game_rule(&mut self, rule: &str, value: bool) {
         // The overworld's own setter (`GameRules.set`). The `gamerule` command refuses a rule that already has the
         // value, so it failed for the defaults (`pvp true`, `keep_inventory false`); the setter does not. Without an
@@ -662,6 +667,13 @@ impl WorldPort for ServerAdapter<'_> {
             return false;
         };
         teleport_all(&mut *self.host, OVERWORLD, pos, Some(rotation))
+    }
+
+    fn teleport_to_overworld_spawn(&mut self, player: u128) -> bool {
+        let Some((pos, rotation)) = overworld_spawn(&*self.host) else {
+            return false;
+        };
+        teleport_one(&mut *self.host, player, OVERWORLD, pos, Some(rotation))
     }
 
     fn online_players(&self) -> Vec<u128> {

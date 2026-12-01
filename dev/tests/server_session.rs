@@ -258,6 +258,8 @@ fn full_game_from_start_to_game_over() {
             "team modify bingo_red color red",
             "team join bingo_red Alice",
             "team join bingo_red Bob",
+            "execute at Alice run spawnpoint Alice ~ ~ ~",
+            "execute at Bob run spawnpoint Bob ~ ~ ~",
             "gamemode adventure Alice",
             "effect give Alice minecraft:slowness 9 255 true",
             "effect give Alice minecraft:jump_boost 9 128 true",
@@ -578,7 +580,20 @@ fn reset_clears_the_card_and_the_next_card_uses_the_next_seed() {
     assert_eq!(count(&reset, ALICE, "card_reset"), 1);
     assert_eq!(count(&reset, ALICE, "game_status"), 1);
     assert!(run(&mut session, &mut host, None, "status").contains("Pregame"));
-    assert_eq!(host.take_commands(), ["team remove bingo_red", "gamemode adventure Alice"]);
+    assert_eq!(
+        host.take_commands(),
+        [
+            "team remove bingo_red",
+            "clear Alice",
+            "effect clear Alice",
+            "effect give Alice minecraft:instant_health 1 10 true",
+            "effect give Alice minecraft:saturation 1 20 true",
+            "xp set Alice 0 levels",
+            "xp set Alice 0 points",
+            "advancement revoke Alice everything",
+            "gamemode adventure Alice",
+        ]
+    );
 
     // The card is gone: a find now is silent.
     session.on_inventory(&mut host, ALICE, &HashMap::from([(first[1].clone(), 1)]));

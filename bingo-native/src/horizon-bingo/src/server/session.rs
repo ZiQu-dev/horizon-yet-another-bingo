@@ -45,8 +45,6 @@ use crate::score_update::TeamScore;
 use crate::text::Text;
 use serde_json::{json, Map, Value};
 
-/// The entity tag that marks the players spread at the start for the moment the command runs.
-const SPREAD_TAG: &str = "bingo_spread";
 /// Files in the mod's data folder.
 const OPTIONS_FILE: &str = "options.json";
 const SETTINGS_FILE: &str = "player-settings.json";
@@ -1747,7 +1745,7 @@ impl Session {
     }
 
     /// Commands for the server's team list: each team with members is added and coloured, its online members join it,
-    /// and with `spread` the players are spread out.
+    /// and with `spread` the teams are spread out (`spread_teams`).
     fn add_teams_to_server(&mut self, host: &mut dyn ServerHost, players: &[Player]) {
         for key in self.teams.teams() {
             host.command(&format!("team add {key}"));
@@ -1760,32 +1758,8 @@ impl Session {
             }
             self.added_teams.push(key.to_string());
         }
-        if let Some((_, spread)) = self.options.spread {
-            let distance = (self.rules.spawn_distance as i32).saturating_mul(16).max(16);
-            let spread = spread.max(distance.saturating_mul(2));
-            // Horizon's `spreadplayers ... true` groups remote players into one "team", so the first member of each
-            // team is spread on their own and the rest of the team is teleported to them.
-            let reps: Vec<(&str, &str)> = self
-                .teams
-                .teams()
-                .into_iter()
-                .filter_map(|key| {
-                    let rep = self.teams.members(key).into_iter().find_map(|m| players.iter().find(|p| p.uuid == m))?;
-                    Some((key, rep.name.as_str()))
-                })
-                .collect();
-            if reps.len() >= 2 {
-                for (_, name) in &reps {
-                    host.command(&format!("tag {name} add {SPREAD_TAG}"));
-                }
-                host.command(&format!("spreadplayers 0 0 {distance} {spread} false @a[tag={SPREAD_TAG}]"));
-                for (key, name) in &reps {
-                    host.command(&format!("tp @a[team={key},tag=!{SPREAD_TAG}] {name}"));
-                }
-                for (_, name) in &reps {
-                    host.command(&format!("tag {name} remove {SPREAD_TAG}"));
-                }
-            }
+        if self.options.spread.is_some() && self.rules.spawn_distance > 0 {
+            self.spread_teams(host, players);
         }
         for key in self.teams.teams() {
             for member in self.teams.members(key) {

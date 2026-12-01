@@ -180,6 +180,24 @@ fn short(name: &str) -> &str {
     name.strip_prefix("minecraft:").unwrap_or(name)
 }
 
+/// The commands that make `name` start a round clean and as a survival player, in order.
+fn round_start(name: &str) -> Vec<String> {
+    [
+        "clear {}",
+        "effect clear {}",
+        "effect give {} minecraft:instant_health 1 10 true",
+        "effect give {} minecraft:saturation 1 20 true",
+        "xp set {} 0 levels",
+        "xp set {} 0 points",
+        "advancement revoke {} everything",
+        "gamemode survival {}",
+        "recipe give {} *",
+    ]
+    .iter()
+    .map(|line| line.replace("{}", name))
+    .collect()
+}
+
 #[test]
 fn two_teams_share_one_card_and_each_sees_the_others_finds_as_taken_by_them() {
     let mut host = FakeHost::default();
@@ -187,21 +205,24 @@ fn two_teams_share_one_card_and_each_sees_the_others_finds_as_taken_by_them() {
     lobby(&mut host, &mut session, &[(ALICE, "Alice"), (BOB, "Bob")], &[(ALICE, "red"), (BOB, "blue")]);
 
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "start"), "Starting the game...");
-    assert_eq!(
-        host.take_commands(),
-        [
-            "gamerule pvp true",
-            "gamerule keep_inventory false",
-            "team add bingo_red",
-            "team modify bingo_red color red",
-            "team join bingo_red Alice",
-            "team add bingo_blue",
-            "team modify bingo_blue color blue",
-            "team join bingo_blue Bob",
-            "gamemode survival Alice",
-            "gamemode survival Bob",
-        ]
-    );
+    let mut expected: Vec<String> = [
+        "gamerule pvp true",
+        "gamerule keep_inventory false",
+        "team add bingo_red",
+        "team modify bingo_red color red",
+        "team join bingo_red Alice",
+        "team add bingo_blue",
+        "team modify bingo_blue color blue",
+        "team join bingo_blue Bob",
+        "execute at Alice run spawnpoint Alice ~ ~ ~",
+        "execute at Bob run spawnpoint Bob ~ ~ ~",
+        "time set 0",
+    ]
+    .map(str::to_string)
+    .to_vec();
+    expected.extend(round_start("Alice"));
+    expected.extend(round_start("Bob"));
+    assert_eq!(host.take_commands(), expected);
 
     // Each player sees only their own team's card (the original lists only the cards a player views).
     let begin = host.take();
@@ -430,51 +451,23 @@ fn the_ready_command_toggles_the_callers_flag_and_refuses_the_console() {
 }
 
 #[test]
-fn start_sends_the_team_commands_and_spreads_the_players_when_there_are_two_teams() {
+fn the_reset_takes_back_the_teams_the_start_added_and_one_team_gets_its_vanilla_colour() {
+    // The ring spread itself is in run2_runtime.rs.
     let mut host = FakeHost::default();
-    let mut session = Session::new(SessionOptions { spread: Some((25, 10)), ..options(7, 0, None) });
-    lobby(&mut host, &mut session, &[(ALICE, "Alice"), (BOB, "Bob")], &[(ALICE, "red"), (BOB, "blue")]);
-
-    run(&mut session, &mut host, Some(ALICE), "start");
-    assert_eq!(
-        host.take_commands(),
-        [
-            "gamerule pvp true",
-            "gamerule keep_inventory false",
-            "team add bingo_red",
-            "team modify bingo_red color red",
-            "team join bingo_red Alice",
-            "team add bingo_blue",
-            "team modify bingo_blue color blue",
-            "team join bingo_blue Bob",
-            "tag Alice add bingo_spread",
-            "tag Bob add bingo_spread",
-            "spreadplayers 0 0 400 800 false @a[tag=bingo_spread]",
-            "tp @a[team=bingo_red,tag=!bingo_spread] Alice",
-            "tp @a[team=bingo_blue,tag=!bingo_spread] Bob",
-            "tag Alice remove bingo_spread",
-            "tag Bob remove bingo_spread",
-            "gamemode survival Alice",
-            "gamemode survival Bob",
-        ]
-    );
-
-    // The reset takes the teams that the start added back off the server.
-    run(&mut session, &mut host, None, "reset");
-    assert_eq!(host.take_commands(), ["team remove bingo_red", "team remove bingo_blue", "gamemode adventure Alice", "gamemode adventure Bob"]);
-}
-
-#[test]
-fn one_team_is_not_spread_and_a_pink_team_gets_its_vanilla_colour() {
-    let mut host = FakeHost::default();
-    let mut session = Session::new(SessionOptions { spread: Some((25, 10)), ..options(7, 0, None) });
+    let mut session = Session::new(options(7, 0, None));
     lobby(&mut host, &mut session, &[(ALICE, "Alice")], &[(ALICE, "pink")]);
 
     run(&mut session, &mut host, Some(ALICE), "start");
+    let commands = host.take_commands();
     assert_eq!(
-        host.take_commands(),
-        ["gamerule pvp true", "gamerule keep_inventory false", "team add bingo_pink", "team modify bingo_pink color light_purple", "team join bingo_pink Alice", "gamemode survival Alice"]
+        commands[..5],
+        ["gamerule pvp true", "gamerule keep_inventory false", "team add bingo_pink", "team modify bingo_pink color light_purple", "team join bingo_pink Alice"]
     );
+
+    run(&mut session, &mut host, None, "reset");
+    let commands = host.take_commands();
+    assert_eq!(commands.first().map(String::as_str), Some("team remove bingo_pink"));
+    assert_eq!(commands.last().map(String::as_str), Some("gamemode adventure Alice"));
 }
 
 #[test]

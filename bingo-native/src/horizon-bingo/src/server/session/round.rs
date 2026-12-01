@@ -10,6 +10,24 @@ const ELYTRA_TAG: &str = "bingo_elytra";
 const ROCKET_TAG: &str = "bingo_rocket";
 /// The rockets a player with the elytra mode always holds.
 const ROCKETS: u32 = 2;
+/// Mixed into the world's seed for the ring's start angle.
+const SPREAD_SALT: u64 = 0x5350_5245_4144;
+/// How many places along x are tried for one team before it is left where it is.
+const SPREAD_TRIES: i32 = 16;
+/// The chunks skipped after a place with nowhere to stand (the original skips 4 over an ocean).
+const SPREAD_STEP: i32 = 4;
+
+/// The chunks the teams spawn near (`SpreadPlayers.spreadGroups`): evenly on a ring around the origin whose length is
+/// about `distance` chunks for each team, from the angle `theta`.
+pub fn spread_ring(count: usize, distance: u32, theta: f64) -> Vec<(i32, i32)> {
+    let radius = (f64::from(distance) * count as f64) / std::f64::consts::TAU;
+    (0..count)
+        .map(|i| {
+            let angle = theta + i as f64 * std::f64::consts::TAU / count as f64;
+            ((angle.sin() * radius) as i32, (angle.cos() * radius) as i32)
+        })
+        .collect()
+}
 
 impl Session {
     /// A player starts clean (`PlayerController.respawnPlayer`): no items, no effects, full health and hunger, no
@@ -44,6 +62,36 @@ impl Session {
         for command in self.rules.kit.give_commands(name) {
             host.command(&command);
         }
+    }
+
+    /// Puts each team at its own place on the ring: one member is placed on safe ground and the others join them.
+    /// `spreadplayers` reads a chunk that is not loaded as empty air, and the places are far from anyone in a new world,
+    /// so each is force-loaded (which loads it at once) around the command. A place with nowhere to stand moves along x.
+    pub(super) fn spread_teams(&mut self, host: &mut dyn ServerHost, players: &[Player]) {
+        let teams: Vec<Vec<&Player>> = self
+            .teams
+            .teams()
+            .into_iter()
+            .map(|key| {
+                let members = self.teams.members(key);
+                members.into_iter().filter_map(|m| players.iter().find(|p| p.uuid == m)).collect::<Vec<_>>()
+            })
+            .filter(|members| !members.is_empty())
+            .collect();
+        let seed = self.world_seed.unwrap_or(self.seed) ^ SPREAD_SALT;
+        let unit = (Rng::new(seed).next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+        let ring = spread_ring(teams.len(), self.rules.spawn_distance, unit * std::f64::consts::TAU);
+        for (members, (chunk_x, chunk_z)) in teams.iter().zip(ring) {
+            let first = &members[0].name;
+            if !spread_one(host, first, chunk_x, chunk_z) {
+                host.warn(&format!("bingo: no safe spawn found for the team of {first}"));
+            }
+            for mate in &members[1..] {
+                host.command(&format!("tp {} {first}", mate.name));
+            }
+        }
+        // The lobby flow's check that everyone reached the world's spawn would take the teams straight back there.
+        self.world.end_settle();
     }
 
     /// The elytra mode, on every tick of play (`PlayerController.onGameTick`, `ElytraService.giveElytra`): each team
@@ -99,4 +147,31 @@ impl Session {
 /// spawn (`SpawnService.teleportPlayer`'s forced spawn point).
 pub(super) fn set_spawn_here(host: &mut dyn ServerHost, name: &str) {
     host.command(&format!("execute at {name} run spawnpoint {name} ~ ~ ~"));
+}
+
+/// Places one player on safe ground in the chunk, or in one of the next ones along x. A host that cannot say whether a
+/// command worked gets the commands for the first chunk, queued.
+fn spread_one(host: &mut dyn ServerHost, name: &str, chunk_x: i32, chunk_z: i32) -> bool {
+    let step = if chunk_x < 0 { -SPREAD_STEP } else { SPREAD_STEP };
+    for attempt in 0..SPREAD_TRIES {
+        let x = (chunk_x + attempt * step) * 16 + 8;
+        let z = chunk_z * 16 + 8;
+        let within = "execute in minecraft:overworld run";
+        let load = format!("{within} forceload add {x} {z}");
+        // A range of 7 around the middle keeps every point tried inside the loaded chunk.
+        let spread = format!("{within} spreadplayers {x} {z} 0 7 false {name}");
+        let unload = format!("{within} forceload remove {x} {z}");
+        if host.command_result(&load).is_none() {
+            for command in [load, spread, unload] {
+                host.command(&command);
+            }
+            return true;
+        }
+        let placed = host.command_result(&spread).is_some_and(|count| count > 0);
+        host.command_result(&unload);
+        if placed {
+            return true;
+        }
+    }
+    false
 }

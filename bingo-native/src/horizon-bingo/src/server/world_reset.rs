@@ -93,6 +93,10 @@ pub trait WorldPort {
     fn overworld_spawn_known(&self) -> bool;
     /// Sends every player to the spawn of the new overworld. False, with the spawn not known, when nobody is moved.
     fn teleport_all_to_overworld_spawn(&mut self) -> bool;
+    /// Sends one player to the spawn of the new overworld. False when nobody is moved, which is the default.
+    fn teleport_to_overworld_spawn(&mut self, _player: u128) -> bool {
+        false
+    }
     /// The players online right now.
     fn online_players(&self) -> Vec<u128>;
     /// A player's game mode now, or None when they are not online.
@@ -278,6 +282,11 @@ impl WorldReset {
             self.hold_players(port);
         }
         self.state = State::AwaitingSpawn { waits: 0, staged };
+    }
+
+    /// Ends the check that follows a start: the players were sent elsewhere on purpose (the team spread).
+    pub fn end_settle(&mut self) {
+        self.settle_ticks = 0;
     }
 
     /// The game ended, was reset, or the lobby was entered again: the players go back to the lobby. Idempotent: false,

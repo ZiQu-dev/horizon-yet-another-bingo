@@ -6,6 +6,7 @@ use horizon_bingo::server::host::ServerHost;
 use horizon_bingo::server::ready::ReadyOptions;
 use horizon_bingo::server::session::{Session, SessionOptions};
 use horizon_bingo::server::types::Player;
+use horizon_bingo::server::world_reset::{Mode, ResetRefusal, WorldPort};
 
 const ALICE: u128 = 1;
 const BOB: u128 = 2;
@@ -21,6 +22,10 @@ struct FakeHost {
     /// What each player carries of a tagged kind; `None` is a host that cannot read inventories.
     tagged: Option<std::collections::HashMap<(u128, String), u32>>,
     worn_chest: Vec<u128>,
+    /// Commands can be run at once and answer; the spreadplayers that fail first.
+    runs_now: bool,
+    failing_spreads: u32,
+    lobby: Option<Lobby>,
 }
 
 impl ServerHost for FakeHost {
@@ -42,6 +47,20 @@ impl ServerHost for FakeHost {
     fn forget_advancements(&mut self, player: u128) {
         self.forgotten.push(player);
     }
+    fn command_result(&mut self, line: &str) -> Option<i32> {
+        if !self.runs_now {
+            return None;
+        }
+        self.commands.push(line.to_string());
+        if line.contains(" run spreadplayers ") && self.failing_spreads > 0 {
+            self.failing_spreads -= 1;
+            return Some(0);
+        }
+        Some(1)
+    }
+    fn world_port(&mut self) -> Option<&mut dyn WorldPort> {
+        self.lobby.as_mut().map(|lobby| lobby as &mut dyn WorldPort)
+    }
     fn tagged_items(&self, player: u128, tag: &str) -> Option<u32> {
         self.tagged.as_ref().map(|items| items.get(&(player, tag.to_string())).copied().unwrap_or(0))
     }
@@ -62,6 +81,62 @@ impl FakeHost {
     }
     fn at(&self, line: &str) -> usize {
         self.commands.iter().position(|c| c == line).unwrap_or_else(|| panic!("no `{line}` in {:#?}", self.commands))
+    }
+}
+
+/// A lobby flow where every move works. A player not listed in `in_vanilla` is in the lobby; nobody is ever at the
+/// new world's spawn, as after a spread.
+#[derive(Default)]
+struct Lobby {
+    in_vanilla: Vec<u128>,
+    sent_to_spawn: u32,
+    sent_one_to_spawn: Vec<u128>,
+    modes: std::collections::HashMap<u128, Mode>,
+}
+
+impl WorldPort for Lobby {
+    fn lobby_is_open(&mut self) -> bool {
+        true
+    }
+    fn vanilla_players(&self) -> Vec<u128> {
+        self.in_vanilla.clone()
+    }
+    fn reset_vanilla(&mut self, _seed: u64) -> Result<(), ResetRefusal> {
+        Ok(())
+    }
+    fn teleport_all_to_lobby(&mut self) -> bool {
+        self.in_vanilla.clear();
+        true
+    }
+    fn teleport_to_lobby(&mut self, _player: u128) -> bool {
+        true
+    }
+    fn teleport_all_to_staging(&mut self) -> bool {
+        true
+    }
+    fn overworld_spawn_known(&self) -> bool {
+        true
+    }
+    fn teleport_all_to_overworld_spawn(&mut self) -> bool {
+        self.sent_to_spawn += 1;
+        true
+    }
+    fn teleport_to_overworld_spawn(&mut self, player: u128) -> bool {
+        self.sent_one_to_spawn.push(player);
+        true
+    }
+    fn online_players(&self) -> Vec<u128> {
+        Vec::new()
+    }
+    fn player_mode(&self, player: u128) -> Option<Mode> {
+        self.modes.get(&player).copied()
+    }
+    fn set_player_mode(&mut self, player: u128, mode: Mode) -> bool {
+        self.modes.insert(player, mode);
+        true
+    }
+    fn player_away_from_overworld_spawn(&self, _blocks: f64) -> bool {
+        true
     }
 }
 
@@ -231,4 +306,97 @@ fn no_elytra_without_the_mode_or_after_the_game() {
         session.tick(&mut host);
     }
     assert!(!host.commands.iter().any(|c| c.contains("elytra")), "{:#?}", host.commands);
+}
+
+/// The `x z` of each `spreadplayers`, in order.
+fn spread_places(commands: &[String]) -> Vec<(i32, i32, String)> {
+    commands
+        .iter()
+        .filter_map(|c| c.strip_prefix("execute in minecraft:overworld run spreadplayers "))
+        .map(|rest| {
+            let words: Vec<&str> = rest.split(' ').collect();
+            assert_eq!(&words[2..5], ["0", "7", "false"], "{rest}");
+            (words[0].parse().unwrap(), words[1].parse().unwrap(), words[5].to_string())
+        })
+        .collect()
+}
+
+fn spread_options() -> SessionOptions {
+    SessionOptions { spread: Some((0, 1000)), ..options() }
+}
+
+#[test]
+fn teams_spawn_apart_on_the_ring_with_the_chunk_loaded_first() {
+    let mut host = FakeHost { runs_now: true, ..Default::default() };
+    let mut session = Session::new(spread_options());
+    for (uuid, name) in [(ALICE, "Alice"), (BOB, "Bob"), (CAROL, "Carol")] {
+        join(&mut session, &mut host, uuid, name);
+    }
+    run(&mut session, &mut host, ALICE, "join red");
+    run(&mut session, &mut host, BOB, "join blue");
+    run(&mut session, &mut host, CAROL, "join red");
+    host.take();
+    assert_eq!(run(&mut session, &mut host, ALICE, "start"), "Starting the game...");
+
+    let places = spread_places(&host.commands);
+    assert_eq!(places.len(), 2, "one place per team: {:#?}", host.commands);
+    // The original's ring for 2 teams at 25 chunks: radius 25 * 2 / (2 pi) = 7.96 chunks, the teams opposite.
+    for (x, z, _) in &places {
+        let from_origin = (f64::from(*x).powi(2) + f64::from(*z).powi(2)).sqrt();
+        assert!((from_origin - 127.0).abs() < 30.0, "{x} {z}");
+    }
+    let apart = (f64::from(places[0].0 - places[1].0).powi(2) + f64::from(places[0].1 - places[1].1).powi(2)).sqrt();
+    assert!(apart > 200.0, "{places:?}");
+    let (x, z, first) = &places[0];
+    let load = host.at(&format!("execute in minecraft:overworld run forceload add {x} {z}"));
+    let spread = host.at(&format!("execute in minecraft:overworld run spreadplayers {x} {z} 0 7 false {first}"));
+    let unload = host.at(&format!("execute in minecraft:overworld run forceload remove {x} {z}"));
+    assert!(load < spread && spread < unload);
+    // The teammate joins the one placed, then both get their respawn point there.
+    let mate = host.commands.iter().position(|c| c == "tp Carol Alice" || c == "tp Alice Carol").expect("teammate moved");
+    assert!(mate < host.at("execute at Carol run spawnpoint Carol ~ ~ ~"));
+}
+
+#[test]
+fn a_place_with_nowhere_to_stand_moves_four_chunks_along_x() {
+    let (_, host) = started(spread_options(), &[]);
+    // A host that cannot run commands at once still gets them queued.
+    assert_eq!(spread_places(&host.commands).len(), 2);
+
+    let mut host = FakeHost { runs_now: true, failing_spreads: 2, ..Default::default() };
+    let mut session = Session::new(spread_options());
+    join(&mut session, &mut host, ALICE, "Alice");
+    run(&mut session, &mut host, ALICE, "join red");
+    run(&mut session, &mut host, ALICE, "start");
+    let places = spread_places(&host.commands);
+    assert_eq!(places.len(), 3, "{places:?}");
+    assert_eq!(places[0].1, places[2].1);
+    assert_eq!((places[1].0 - places[0].0).abs(), 64);
+    assert_eq!((places[2].0 - places[0].0).abs(), 128);
+}
+
+#[test]
+fn spawn_distance_zero_keeps_everyone_together() {
+    let (_, host) = started(spread_options(), &["spawndistance 0"]);
+    assert!(!host.commands.iter().any(|c| c.contains("spreadplayers")), "{:#?}", host.commands);
+}
+
+#[test]
+fn the_lobby_flow_does_not_pull_spread_teams_back_to_the_world_spawn() {
+    let mut host = FakeHost { runs_now: true, lobby: Some(Lobby::default()), ..Default::default() };
+    let mut session = Session::new(spread_options());
+    join(&mut session, &mut host, ALICE, "Alice");
+    join(&mut session, &mut host, BOB, "Bob");
+    run(&mut session, &mut host, ALICE, "join red");
+    run(&mut session, &mut host, BOB, "join blue");
+    assert_eq!(run(&mut session, &mut host, ALICE, "start"), "Starting the game...");
+    session.tick(&mut host);
+    session.levels_reset(&mut host);
+    session.tick(&mut host);
+    assert_eq!(spread_places(&host.commands).len(), 2, "{:#?}", host.commands);
+    let sent = host.lobby.as_ref().unwrap().sent_to_spawn;
+    for _ in 0..60 {
+        session.tick(&mut host);
+    }
+    assert_eq!(host.lobby.as_ref().unwrap().sent_to_spawn, sent, "the spread players stay where they were put");
 }
