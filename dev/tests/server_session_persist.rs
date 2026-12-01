@@ -411,7 +411,7 @@ fn the_boss_bar_follows_the_bossbar_setting_of_each_player() {
         let bars = host.take_bars();
         let bob_bar = bars.iter().find(|b| b.player == BOB).expect("Bob sees the bar");
         assert!(bob_bar.visible);
-        assert_eq!((bob_bar.id.as_str(), bob_bar.title.as_str()), ("bingo:bingo_blue", "00:59 left"));
+        assert_eq!((bob_bar.id.as_str(), bob_bar.title.as_str()), ("bingo:bingo_blue", "Time Remaining: 00m 59s or 1 line"));
         assert!((bob_bar.progress - 59_500.0 / 60_000.0).abs() < 1e-4, "progress {}", bob_bar.progress);
 
         let alice_has_bar = bars.iter().any(|b| b.player == ALICE);

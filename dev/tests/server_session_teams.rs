@@ -491,7 +491,7 @@ fn the_boss_bar_of_each_team_shows_the_time_left_every_ten_ticks_and_is_hidden_a
     let bars = host.take_bars();
     assert_eq!(bars.len(), 2, "one bar for each member");
     let (player_a, id_a, title_a, progress_a, visible_a) = &bars[0];
-    assert_eq!((*player_a, id_a.as_str(), title_a.as_str(), *visible_a), (ALICE, "bingo:bingo_red", "00:59 left", true));
+    assert_eq!((*player_a, id_a.as_str(), title_a.as_str(), *visible_a), (ALICE, "bingo:bingo_red", "Time Remaining: 00m 59s or 1 line", true));
     assert!((progress_a - 59_500.0 / 60_000.0).abs() < 1e-6);
     let (player_b, id_b, _, progress_b, visible_b) = &bars[1];
     assert_eq!((*player_b, id_b.as_str(), *visible_b), (BOB, "bingo:bingo_blue", true));

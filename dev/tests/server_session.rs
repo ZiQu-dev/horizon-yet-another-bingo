@@ -234,7 +234,7 @@ fn joining_before_play_gets_the_game_status_and_the_ready_screen() {
     assert_eq!(sent.len(), 2, "the game status and the ready screen");
     assert_eq!(count(&sent, ALICE, "game_status"), 1);
     let status = status_of(&only(&sent, ALICE, "game_status"));
-    assert_eq!(status.ingame_duration, Some(JavaDuration { seconds: 0, nanos: 0 }));
+    assert_eq!(status.ingame_duration, None, "`ingameDuration()` is null before the game starts");
     assert_eq!(status.remaining_duration, None);
 
     let ready = ready_of(&only(&sent, ALICE, "ready_timer_update_v2"));
@@ -324,7 +324,9 @@ fn full_game_from_start_to_game_over() {
     for _ in 0..100 {
         session.tick(&mut host);
     }
-    assert!(host.take().is_empty(), "nothing happens on plain ticks during play");
+    let plain = host.take();
+    assert_eq!(plain.len(), 10, "only the game status of each second (`GameStatusController`), for 2 players");
+    assert!(plain.iter().all(|s| s.path == "game_status"));
 
     let row: Vec<String> = names[0..5].to_vec();
     let mut held: HashMap<String, u32> = row.iter().map(|name| (name.clone(), 1)).collect();
