@@ -51,6 +51,8 @@ const SPREAD_TAG: &str = "bingo_spread";
 const OPTIONS_FILE: &str = "options.json";
 /// The time limit the lobby has, in seconds, or `null` for none. The original keeps it with the other options.
 const TIME_LIMIT_FILE: &str = "time-limit.json";
+/// How often a game in progress is saved for its clock alone (10 s).
+const CLOCK_SAVE_TICKS: u64 = 200;
 const SETTINGS_FILE: &str = "player-settings.json";
 const HISTORY_FILE: &str = "history.jsonl";
 /// The game in progress, so a server restart does not lose the round. Written when play begins, after each scored
@@ -1190,6 +1192,10 @@ impl Session {
         self.dispatch(host, events);
         if self.game.status() == GameStatus::Playing && self.ticks % OBJECTIVE_POLL_TICKS == 0 {
             self.poll_objectives(host);
+        }
+        // The time played must outlive a crash: it is saved even when nothing else happens.
+        if self.game.status() == GameStatus::Playing && self.ticks % CLOCK_SAVE_TICKS == 0 {
+            self.save_playing(host);
         }
         if self.game.status() == GameStatus::Playing && self.ticks % 10 == 0 {
             // `GameStatusController`: the card screen's clock follows this.

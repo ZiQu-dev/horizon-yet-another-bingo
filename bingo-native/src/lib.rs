@@ -13,7 +13,7 @@ use mod_api::{
     PayloadBytes, PayloadHandleError, PayloadId, PlayerInventoryChangedEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
     RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerAboutToStartEvent, ServerChatEvent, ServerHost, ServerTickEvent,
+    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerAboutToStartEvent, ServerChatEvent, ServerHost, ServerStoppingEvent, ServerTickEvent,
     EntityRef, HostSide, RightClickBlockEvent, HudMode, Identifier, ItemKey, LevelsResetEvent, SoundPlay, Text,
 };
 use std::{
@@ -862,6 +862,11 @@ impl Hooks for Mod {
     /// The server side: the session advances on the server's tick, and takes its players, inventories and packets.
     fn server_tick(&self, host: &mut dyn ServerHost, event: &mut ServerTickEvent<'_>) {
         server::server_tick(host, event.phase.clone());
+    }
+
+    /// The players are still connected and the world is loaded: the game's clock is saved.
+    fn server_stopping(&self, host: &mut dyn ServerHost, _: &mut ServerStoppingEvent) {
+        server::server_stopping(host);
     }
 
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {

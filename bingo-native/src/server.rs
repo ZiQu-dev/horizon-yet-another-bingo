@@ -236,6 +236,17 @@ pub fn server_about_to_start() {
     *SIDEBAR.lock().unwrap_or_else(PoisonError::into_inner) = Shown::new();
 }
 
+/// The server begins to stop: the game in progress is saved with the time played up to now. A server that never made a
+/// session has nothing to save.
+pub fn server_stopping(host: &mut dyn mod_api::ServerHost) {
+    guarded("bingo server stopping", || {
+        let mut session = SESSION.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(session) = session.as_mut() {
+            session.on_server_stopping(&mut ServerAdapter { host: &mut *host });
+        }
+    });
+}
+
 /// A player finished an advancement (the mod's `player_advancement_done` hook calls this). Kept for `has_advancement`.
 pub fn advancement_done(player: u128, id: &str) {
     ADVANCEMENTS_DONE
