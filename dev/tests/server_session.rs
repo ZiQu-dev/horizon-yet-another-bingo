@@ -335,9 +335,12 @@ fn full_game_from_start_to_game_over() {
 
     let finish = host.take();
     let broadcasts = host.take_broadcasts();
-    assert_eq!(count(&finish, ALICE, "update_card_tiles"), 1);
-    assert_eq!(count(&finish, BOB, "update_card_tiles"), 1);
-    assert!(tiles_of(&only(&finish, ALICE, "update_card_tiles")).should_notify, "the find is announced");
+    // The find's card, then the postgame view: everyone is sent every card again (`isViewingSpectatorCards`).
+    for who in [ALICE, BOB] {
+        assert_eq!(count(&finish, who, "update_card_tiles"), 2);
+        assert_eq!(count(&finish, who, "display_cards"), 1);
+    }
+    assert!(tiles_of(&payloads(&finish, ALICE, "update_card_tiles")[0]).should_notify, "the find is announced");
     assert_eq!(count(&finish, ALICE, "score_update"), 1);
     assert_eq!(count(&finish, BOB, "score_update"), 1);
     let score = score_of(&only(&finish, BOB, "score_update"));
@@ -362,7 +365,7 @@ fn full_game_from_start_to_game_over() {
         assert!(!over.is_update, "the end screen opens");
         assert_eq!(over.scores, vec![ranking(0, "bingo_red", "Red", 5, 1, 1, "PT5S")]);
     }
-    assert_eq!(finish.len(), 10, "tiles, score, game status, end screen and the vote options for each of 2 players");
+    assert_eq!(finish.len(), 14, "tiles, score, game status, end screen, vote options and the postgame cards for each of 2 players");
     assert!(run(&mut session, &mut host, None, "status").contains("Postgame"));
 
     // After the end, nothing more: ticks and further finds are silent and nothing is announced.
@@ -547,12 +550,12 @@ fn a_player_who_joins_during_play_gets_the_current_game_and_a_leaver_keeps_their
     let display = decode(&only(&back, BOB, "display_cards"), CardDisplayPacket::read).unwrap();
     assert_eq!(display.display[0].1.players.len(), 2);
 
-    // Carol is new and on no team: she sees the teams and the score, but no tiles, and no card of her own.
+    // Carol is new and on no team: she watches, with every team's card and score, and no card of her own.
     host.online.push(player(CAROL, "Carol"));
     session.on_join(&mut host, &player(CAROL, "Carol"));
     let joined = host.take();
     assert_eq!(count(&joined, CAROL, "display_cards"), 1);
-    assert_eq!(count(&joined, CAROL, "update_card_tiles"), 0);
+    assert_eq!(tiles_of(&only(&joined, CAROL, "update_card_tiles")).team_key.as_deref(), Some("bingo_red"));
     assert_eq!(decode(&only(&joined, CAROL, "open_card"), CardOpenPacket::read).unwrap().team_key, None);
     assert!(!score_of(&only(&joined, CAROL, "score_update")).is_viewer_on_team);
 }

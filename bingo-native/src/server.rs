@@ -43,7 +43,7 @@ const OP_LEVEL: u8 = 2;
 const SHORTCUTS: [&str; 3] = ["join", "ready", "spectator"];
 /// The usages the mod registers, each with a line that parses to what it runs. The operator level comes from
 /// `commands::requires_op`, so the rule lives in one place.
-const USAGES: [(&str, &str); 53] = [
+const USAGES: [(&str, &str); 55] = [
     ("bingo status", "status"),
     ("bingo book", "book"),
     ("bingo help", "help"),
@@ -62,6 +62,9 @@ const USAGES: [(&str, &str); 53] = [
     ("bingo goal items <n:integer>", "goal items 5"),
     ("bingo goal full_card", "goal full_card"),
     ("bingo mode <mode:word>", "mode lockout"),
+    // With no value the flag is toggled; the literal needs its own usage, or the line stops at an incomplete command.
+    ("bingo mode hidden_items", "mode hidden_items"),
+    ("bingo mode consume_items", "mode consume_items"),
     (
         "bingo mode hidden_items <state:word>",
         "mode hidden_items on",
