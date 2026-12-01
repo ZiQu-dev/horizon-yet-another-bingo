@@ -400,3 +400,84 @@ fn the_lobby_flow_does_not_pull_spread_teams_back_to_the_world_spawn() {
     }
     assert_eq!(host.lobby.as_ref().unwrap().sent_to_spawn, sent, "the spread players stay where they were put");
 }
+
+#[test]
+fn an_operator_joining_a_running_game_starts_clean_equipped_and_with_the_team() {
+    let (mut session, mut host) = started(options(), &["kit add torch 4"]);
+    host.operators = vec![CAROL];
+    join(&mut session, &mut host, CAROL, "Carol");
+    assert!(host.has("gamemode spectator Carol"));
+    host.take();
+    host.stats_reset.clear();
+    assert!(run(&mut session, &mut host, CAROL, "join red").starts_with("Moved player"));
+    assert!(host.at("clear Carol") < host.at("give Carol minecraft:torch 4"), "{:#?}", host.commands);
+    for line in ["advancement revoke Carol everything", "gamemode survival Carol", "tp Carol Alice", "execute at Carol run spawnpoint Carol ~ ~ ~"] {
+        assert!(host.has(line), "missing `{line}`: {:#?}", host.commands);
+    }
+    assert_eq!(host.stats_reset, [CAROL]);
+}
+
+#[test]
+fn only_an_operator_may_join_a_running_game() {
+    let (mut session, mut host) = started(options(), &[]);
+    join(&mut session, &mut host, CAROL, "Carol");
+    host.take();
+    assert_eq!(run(&mut session, &mut host, CAROL, "join red"), "Cannot join a team - The game has already started!");
+    assert!(host.take().is_empty());
+}
+
+#[test]
+fn a_member_who_missed_the_start_begins_clean_and_one_who_only_reconnects_keeps_everything() {
+    // Bob leaves during the countdown and comes back once play has begun.
+    let mut host = FakeHost::default();
+    let countdown = SessionOptions { game: GameOptions { countdown_secs: 1, time_limit_secs: None }, ..options() };
+    let mut session = Session::new(countdown);
+    join(&mut session, &mut host, ALICE, "Alice");
+    join(&mut session, &mut host, BOB, "Bob");
+    run(&mut session, &mut host, ALICE, "join red");
+    run(&mut session, &mut host, BOB, "join red");
+    run(&mut session, &mut host, ALICE, "start");
+    host.online.retain(|p| p.uuid != BOB);
+    session.on_leave(&mut host, BOB);
+    for _ in 0..200 {
+        session.tick(&mut host);
+    }
+    assert!(host.has("gamemode survival Alice"), "play has begun");
+    host.take();
+    join(&mut session, &mut host, BOB, "Bob");
+    for line in ["clear Bob", "gamemode survival Bob", "tp Bob Alice", "recipe give Bob *"] {
+        assert!(host.has(line), "missing `{line}`: {:#?}", host.commands);
+    }
+    // A later reconnect is only a reconnect.
+    host.online.retain(|p| p.uuid != BOB);
+    session.on_leave(&mut host, BOB);
+    host.take();
+    join(&mut session, &mut host, BOB, "Bob");
+    assert!(!host.commands.iter().any(|c| c.starts_with("clear ")), "{:#?}", host.commands);
+}
+
+#[test]
+fn a_spectator_whose_player_is_still_in_the_lobby_is_brought_to_the_game() {
+    let mut host = FakeHost { lobby: Some(Lobby::default()), ..Default::default() };
+    let mut session = Session::new(options());
+    join(&mut session, &mut host, ALICE, "Alice");
+    run(&mut session, &mut host, ALICE, "join red");
+    run(&mut session, &mut host, ALICE, "start");
+    session.tick(&mut host);
+    session.levels_reset(&mut host);
+    session.tick(&mut host);
+    host.take();
+    join(&mut session, &mut host, CAROL, "Carol");
+    assert!(host.has("gamemode spectator Carol"), "{:#?}", host.commands);
+    assert_eq!(host.lobby.as_ref().unwrap().sent_one_to_spawn, [CAROL]);
+}
+
+#[test]
+fn a_player_may_leave_a_running_game_to_watch_it() {
+    let (mut session, mut host) = started(options(), &[]);
+    host.take();
+    assert_eq!(run(&mut session, &mut host, BOB, "join spectators"), "You are now a spectator.");
+    for line in ["team leave Bob", "clear Bob", "gamemode spectator Bob"] {
+        assert!(host.has(line), "missing `{line}`: {:#?}", host.commands);
+    }
+}

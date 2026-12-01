@@ -45,6 +45,7 @@ impl Session {
         ] {
             host.command(&command);
         }
+        self.reset_at.insert(uuid, self.ticks);
         host.reset_stats(uuid);
         host.forget_advancements(uuid);
         // `effect clear` took the night vision too: the controller gives it again.
@@ -99,11 +100,12 @@ impl Session {
     /// host that cannot read inventories gets nothing, rather than a new elytra on every tick.
     pub(super) fn tick_elytra(&mut self, host: &mut dyn ServerHost) {
         // The round's own `clear` runs after the tick that queued it: what is held now is still the old inventory.
-        if self.game.status() != GameStatus::Playing || !self.rules.elytra || self.ticks <= self.round_began + 1 {
+        if self.game.status() != GameStatus::Playing || !self.rules.elytra {
             return;
         }
         for player in host.players() {
-            if self.teams.team_of(player.uuid).is_none() {
+            let just_reset = self.reset_at.get(&player.uuid).is_some_and(|&at| self.ticks <= at + 1);
+            if self.teams.team_of(player.uuid).is_none() || just_reset {
                 continue;
             }
             let watching = host
@@ -127,6 +129,88 @@ impl Session {
         }
     }
 
+    /// A player joins a running game (`PlayerController.updateGameMode` on a join). A team member who was in the round
+    /// goes on as they were. One who missed its start begins clean, as a late joiner does. Anyone on no team watches,
+    /// and is taken out of the lobby if that is where their saved player is.
+    pub(super) fn rejoin_round(&mut self, host: &mut dyn ServerHost, player: &Player) {
+        match self.teams.team_of(player.uuid) {
+            Some(team) => {
+                if self.missed_start.remove(&player.uuid) {
+                    self.enter_round(host, player.uuid, &player.name, team);
+                }
+            }
+            None => {
+                if !self.teams.is_spectator(player.uuid) {
+                    // Joining a running game without a team: watch until `join <team>`.
+                    self.teams.spectate(player.uuid);
+                    self.save_playing(host);
+                }
+                host.command(&format!("gamemode spectator {}", player.name));
+                leave_lobby(host, player.uuid);
+            }
+        }
+    }
+
+    /// `join <team>` while the game runs, for a spectator (or a player with no team) onto a team that plays. As in
+    /// `JoinCommand`, only an operator may (`COMMAND_JOIN_PLAYER`).
+    pub(super) fn join_midgame(&mut self, host: &mut dyn ServerHost, player: u128, team: &str) -> String {
+        if !host.is_operator(player) {
+            return self.say(texts::join_game_started());
+        }
+        if self.teams.team_of(player).is_some() {
+            return "Teams can be changed only before the game starts.".to_string();
+        }
+        let key = format!("bingo_{}", team.to_lowercase().trim_start_matches("bingo_"));
+        if !self.progress.contains_key(&key) {
+            return format!("{} is not playing in this game.", team_name(&key));
+        }
+        if let Err(error) = self.teams.join(player, &key) {
+            return error;
+        }
+        let name = player_name(&*host, player);
+        host.command(&format!("team join {key} {name}"));
+        self.missed_start.remove(&player);
+        self.enter_round(host, player, &name, &key);
+        self.send_round(host, player);
+        self.save_playing(host);
+        self.say(texts::joined_team(&name, team_name(&key)))
+    }
+
+    /// Puts a player into the running round (`respawnPlayer` in PLAYING): clean, in survival, equipped, with a teammate
+    /// (or at the world's spawn when none is online), which is where they respawn.
+    fn enter_round(&mut self, host: &mut dyn ServerHost, uuid: u128, name: &str, team: &str) {
+        let members = self.teams.members(team);
+        let teammate = host
+            .players()
+            .into_iter()
+            .find(|p| p.uuid != uuid && members.contains(&p.uuid) && !self.missed_start.contains(&p.uuid));
+        self.reset_player(host, uuid, name);
+        host.command(&format!("gamemode survival {name}"));
+        match teammate {
+            Some(teammate) => host.command(&format!("tp {name} {}", teammate.name)),
+            None => leave_lobby(host, uuid),
+        }
+        set_spawn_here(host, name);
+        self.equip_player(host, name);
+    }
+
+    /// `join spectators` while the game runs (`JoinCommand.joinSpectators`): the player leaves their team and watches.
+    pub(super) fn leave_to_spectate(&mut self, host: &mut dyn ServerHost, player: u128) -> String {
+        let name = player_name(&*host, player);
+        let was_playing = self.teams.team_of(player).is_some();
+        self.teams.spectate(player);
+        self.missed_start.remove(&player);
+        if was_playing {
+            host.command(&format!("team leave {name}"));
+            // `updateGameMode(forceReset)`: they keep nothing of the game they left.
+            self.reset_player(host, player, &name);
+        }
+        host.command(&format!("gamemode spectator {name}"));
+        self.send_round(host, player);
+        self.save_playing(host);
+        "You are now a spectator.".to_string()
+    }
+
     /// A player is back after a death (the engine's `player_respawned`). The death took every effect, so the night
     /// vision is given again. With keep inventory off a team player gets the starting kit again
     /// (`PlayerController.onPlayerRespawn`).
@@ -139,6 +223,15 @@ impl Session {
         let Some(player) = host.players().into_iter().find(|p| p.uuid == uuid) else { return };
         for command in self.rules.kit.give_commands(&player.name) {
             host.command(&command);
+        }
+    }
+}
+
+/// Sends a player who is not in one of the game's worlds (they are in the lobby) to the new world's spawn.
+fn leave_lobby(host: &mut dyn ServerHost, uuid: u128) {
+    if let Some(port) = host.world_port() {
+        if !port.vanilla_players().contains(&uuid) {
+            port.teleport_to_overworld_spawn(uuid);
         }
     }
 }

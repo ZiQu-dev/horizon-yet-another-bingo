@@ -205,8 +205,10 @@ pub struct Session {
     /// Players the night vision controller has given the effect and not taken it back from. Not saved: after a restart a
     /// player keeps the effect they have until the controller next checks them.
     night_vision: BTreeSet<u128>,
-    /// The tick the round's players were last reset and equipped at.
-    round_began: u64,
+    /// The tick each player was last reset at, for the elytra mode's wait for the queued `clear`.
+    reset_at: HashMap<u128, u64>,
+    /// Team members who were not online when the round began: they are reset and equipped when they come back.
+    missed_start: BTreeSet<u128>,
     /// The tick each team's score last changed at, for the tie announcement (the original's `scoreUpdatedAt`).
     score_updated: BTreeMap<String, u64>,
 }
@@ -294,7 +296,8 @@ impl Session {
             hud: HashSet::new(),
             joined_at: HashMap::new(),
             night_vision: BTreeSet::new(),
-            round_began: 0,
+            reset_at: HashMap::new(),
+            missed_start: BTreeSet::new(),
             score_updated: BTreeMap::new(),
             options,
         }
@@ -478,12 +481,7 @@ impl Session {
         match self.game.status() {
             GameStatus::Pregame => self.send_ready_updates(host),
             GameStatus::Playing => {
-                if self.teams.team_of(player.uuid).is_none() && !self.teams.is_spectator(player.uuid) {
-                    // Joining a running game without a team: watch until `join <team>`.
-                    self.teams.spectate(player.uuid);
-                    host.command(&format!("gamemode spectator {}", player.name));
-                    self.save_playing(host);
-                }
+                self.rejoin_round(host, player);
                 self.send_round(host, player.uuid);
             }
             GameStatus::Postgame => {
@@ -1780,7 +1778,6 @@ impl Session {
         self.finished.clear();
         // The game starts: the first save of it. Scoring, joins and the time limit save again from here on.
         self.save_playing(host);
-        self.round_began = self.ticks;
         self.progress = self.teams.teams().into_iter().map(|key| (key.to_string(), TeamProgress::default())).collect();
         self.captures.clear();
         self.persistent.clear();
@@ -1794,6 +1791,13 @@ impl Session {
         self.forfeit = false;
         self.end_reason = None;
         let players = host.players();
+        self.missed_start = self
+            .teams
+            .teams()
+            .into_iter()
+            .flat_map(|key| self.teams.members(key))
+            .filter(|uuid| !players.iter().any(|player| player.uuid == *uuid))
+            .collect();
         // The new day of the new round (`GameRuleController`: the overworld's time is 0 as play begins).
         host.command("time set 0");
         for player in &players {
@@ -2039,6 +2043,7 @@ impl Session {
     /// Back to Pregame: the card, the progress and the ready flags go; the teams stay, but the server's team list drops
     /// the teams the start added.
     fn reset_round(&mut self, host: &mut dyn ServerHost) {
+        self.missed_start.clear();
         self.thaw_players(host);
         self.send_to_lobby(host);
         self.hide_boss_bars(host);
@@ -2559,7 +2564,10 @@ impl Session {
         };
         // `/join spectators` (JoinCommand.SPECTATORS) is the spectator command.
         if team == "spectators" {
-            return self.become_spectator(host, Some(player));
+            return match self.game.status() {
+                GameStatus::Playing => self.leave_to_spectate(host, player),
+                _ => self.become_spectator(host, Some(player)),
+            };
         }
         if self.game.status() == GameStatus::Playing {
             return self.join_midgame(host, player, team);
@@ -2740,32 +2748,6 @@ impl Session {
         };
         host.append_line(HISTORY_FILE, &store::entry_to_line(&entry));
         self.history.push(entry);
-    }
-
-    /// `join <team>` while the game runs: allowed only for a spectator (or a player with no team) and only onto a team
-    /// that already plays. The player becomes a survival player at their team's spawn.
-    fn join_midgame(&mut self, host: &mut dyn ServerHost, player: u128, team: &str) -> String {
-        if self.teams.team_of(player).is_some() {
-            return "Teams can be changed only before the game starts.".to_string();
-        }
-        let key = format!("bingo_{}", team.to_lowercase().trim_start_matches("bingo_"));
-        if !self.progress.contains_key(&key) {
-            return format!("{} is not playing in this game.", team_name(&key));
-        }
-        let teammate = self.teams.members(&key).into_iter().find_map(|member| host.players().into_iter().find(|p| p.uuid == member));
-        if let Err(error) = self.teams.join(player, &key) {
-            return error;
-        }
-        let name = player_name(host, player);
-        host.command(&format!("team join {key} {name}"));
-        host.command(&format!("gamemode survival {name}"));
-        if let Some(teammate) = teammate {
-            host.command(&format!("tp {name} {}", teammate.name));
-        }
-        self.send_round(host, player);
-        self.save_playing(host);
-        let name = player_name(&*host, player);
-        self.say(texts::joined_team(&name, team_name(&key)))
     }
 
     /// `/bingo reroll`: a new seed for the card the game will start with, drawn from the shuffle generator. Only before the
