@@ -1192,6 +1192,8 @@ impl Session {
             self.poll_objectives(host);
         }
         if self.game.status() == GameStatus::Playing && self.ticks % 10 == 0 {
+            // `GameStatusController`: the card screen's clock follows this.
+            send_all(host, self.game_status());
             self.send_boss_bars(host);
         }
         self.tick_maps(host);
@@ -2132,8 +2134,10 @@ impl Session {
         self.send_ready_updates(host);
     }
 
+    /// `GameStatusPacket`: there is no time played before play begins (`startedAt` is null), only the limit.
     fn game_status(&self) -> (&'static str, Vec<u8>) {
-        wire::game_status(Some(self.game.elapsed_ms()), self.game.remaining_ms())
+        let played = matches!(self.game.status(), GameStatus::Playing | GameStatus::Postgame);
+        wire::game_status(played.then(|| self.game.elapsed_ms()), self.game.remaining_ms())
     }
 
     /// Score of a team. A team with no progress yet has none. In a `ReplaceGoals` round the score is the total: the
