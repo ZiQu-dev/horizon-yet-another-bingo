@@ -236,11 +236,11 @@ fn endwhen_never_announces_the_goal_but_does_not_end_until_end() {
     );
     assert!(status(&mut session, &mut host).contains("Playing"));
 
-    // More squares keep the game going, and the goal is not announced again.
+    // The team has finished: its score no longer changes (`ScoredItemCheck.updateScores` takes only playing teams).
     session.on_inventory(&mut host, ALICE, &held(&names[0..3]));
     host.take();
     let more = host.take_broadcasts();
-    assert_eq!(more.len(), 2, "two more finds, no second goal line: {more:?}");
+    assert!(more.is_empty(), "a finished team finds nothing more: {more:?}");
     assert!(status(&mut session, &mut host).contains("Playing"));
 
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "end"), "Stopped the game!");
@@ -338,9 +338,10 @@ fn inventory_mode_takes_a_square_back_when_the_item_leaves_the_inventory() {
     // The item is gone from the inventory: the score goes back to 0, and nobody is told of a find.
     session.on_inventory(&mut host, ALICE, &HashMap::new());
     let lost = host.take();
-    let alice = score_of(&only(&lost, ALICE, "score_update"));
-    assert_eq!((alice.team.as_str(), alice.is_viewer_on_team, alice.score.items), ("bingo_red", true, 0));
-    assert_eq!(score_of(&only(&lost, BOB, "score_update")).score.items, 0);
+    // `ScoreUpdateService.sendItemLost`: the team gets `scored_item_lost` (the lost sound); no score packet goes out.
+    assert_eq!(only(&lost, ALICE, "scored_item_lost"), Vec::<u8>::new());
+    assert_eq!(count(&lost, BOB, "scored_item_lost"), 0);
+    assert_eq!(count(&lost, ALICE, "score_update") + count(&lost, BOB, "score_update"), 0);
     // The loss is announced under the team's name, as `GameMessageService.createItemScoredMessage` does for a lost item.
     let announced = host.take_broadcasts();
     assert_eq!(announced.len(), 1, "{announced:?}");
@@ -399,7 +400,7 @@ fn toggles_set_before_start_reach_the_server_commands_and_the_players_at_countdo
     for expected in [
         "gamerule pvp false",
         "gamerule keep_inventory true",
-        "give Alice elytra",
+        "give Alice elytra[custom_data={bingo_ignore:1b}]",
         "effect give Alice night_vision infinite 0 true",
     ] {
         assert!(commands.iter().any(|c| c == expected), "{expected} missing from {commands:?}");

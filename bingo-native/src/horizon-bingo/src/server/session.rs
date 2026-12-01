@@ -153,6 +153,8 @@ pub struct Session {
     vote_order: Vec<VoteChoice>,
     /// The end condition and win condition as they were before a resume changed them; a reset puts them back.
     resume_saved: Option<(EndWhen, WinCondition)>,
+    /// Teams that had reached the goal when the game was resumed: they play again, as the original's resume makes them.
+    thawed: Vec<String>,
     /// Ticks with nobody online while a game runs, for the reset when everyone has left.
     empty_ticks: u64,
     /// The data files have been read.
@@ -269,6 +271,7 @@ impl Session {
             votes: BTreeMap::new(),
             vote_order: Vec::new(),
             resume_saved: None,
+            thawed: Vec::new(),
             empty_ticks: 0,
             loaded: false,
             settings: HashMap::new(),
@@ -398,6 +401,9 @@ impl Session {
             value["seen"] = json!(seen);
         }
         value["captures"] = self.captures.to_json();
+        if !self.thawed.is_empty() {
+            value["thawed"] = json!(self.thawed);
+        }
         // Written only by a round with objective squares, so the text of the plain rounds does not change.
         if self.cards.iter().any(|card| objectives::card_squares(card).is_some()) {
             value["objectiveRuntime"] = Value::Array(self.objective_runtime.iter().map(Runtime::to_json).collect());
@@ -439,6 +445,11 @@ impl Session {
                     .unwrap_or_default()
             })
             .collect();
+        self.thawed = saved_value
+            .as_ref()
+            .and_then(|value| value.get("thawed")?.as_array())
+            .map(|list| list.iter().filter_map(|key| key.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
         self.boss_bars.clear();
         self.forfeit = false;
         self.empty_ticks = 0;
@@ -551,7 +562,7 @@ impl Session {
     /// offline one from their saved inventory: here from the last report). `reporter` is the member whose change asked
     /// for it, `None` on the poll. A team that has finished keeps its score (`ScoredItemCheck.updateScores` skips it).
     fn score_team(&mut self, host: &mut dyn ServerHost, reporter: Option<u128>, team: &str) {
-        if self.finished.contains_key(team) {
+        if self.is_frozen(team) {
             return;
         }
         let index = self.card_index_of(team);
@@ -641,6 +652,11 @@ impl Session {
         self.check_goals(host);
         self.announce_leader(host, &standing);
         self.save_playing(host);
+    }
+
+    /// Whether the team has finished, so its squares no longer change.
+    fn is_frozen(&self, team: &str) -> bool {
+        self.reached.iter().any(|key| key == team) && !self.thawed.iter().any(|key| key == team)
     }
 
     /// What the members hold between them: for each item the most any one of them holds.
@@ -1898,6 +1914,7 @@ impl Session {
         self.objective_runtime = vec![Runtime::default()];
         self.seen.clear();
         self.reached.clear();
+        self.thawed.clear();
         self.votes.clear();
         self.vote_order.clear();
         self.forfeit = false;
@@ -2174,6 +2191,7 @@ impl Session {
         self.owners.clear();
         self.seen.clear();
         self.reached.clear();
+        self.thawed.clear();
         self.votes.clear();
         self.vote_order.clear();
         if let Some((end_when, win_condition)) = self.resume_saved.take() {
@@ -2338,7 +2356,7 @@ impl Session {
     /// square found is announced and sent to the team, the goals are checked and the game is saved. Nothing happens
     /// until every online member's inventory has been reported.
     fn apply_objectives(&mut self, host: &mut dyn ServerHost, finder: Option<u128>, team: &str) {
-        if self.finished.contains_key(team) {
+        if self.is_frozen(team) {
             return;
         }
         let index = self.card_index_of(team);
@@ -3071,6 +3089,7 @@ impl Session {
                 }
                 self.votes.clear();
         self.vote_order.clear();
+                self.thawed = self.reached.clone();
                 self.dispatch(host, events);
                 self.save_playing(host);
                 "The game continues.".to_string()
