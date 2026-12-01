@@ -3,8 +3,8 @@
 //! with them. The session gives it with console `give` commands and keeps its items off the cards, as the original
 //! does by default (`excludeSpawnKitItemsFromCards`).
 //!
-//! Not ported: the team kit (a chest per team), the editor's chest screen, the NBT of an item (only its id and count
-//! are kept), and the gear given again on respawn.
+//! Not ported: the team kit (a chest per team), the editor's chest screen and the NBT of an item (only its id and count
+//! are kept).
 use serde_json::{Map, Value};
 
 use super::card_gen::Pool;

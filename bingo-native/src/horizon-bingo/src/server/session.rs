@@ -1227,6 +1227,19 @@ impl Session {
         }
     }
 
+    /// A player came back from a death: while the round plays, a team player gets the starting kit again, unless they
+    /// kept their inventory (`PlayerController`'s `onPlayerRespawn`). Night vision and the elytra come with the ticks.
+    pub fn on_respawn(&mut self, host: &mut dyn ServerHost, player: u128) {
+        if self.game.status() != GameStatus::Playing || self.rules.keep_inventory || self.teams.team_of(player).is_none() {
+            return;
+        }
+        if let Some(found) = host.players().into_iter().find(|p| p.uuid == player) {
+            for command in self.rules.kit.give_commands(&found.name) {
+                host.command(&command);
+            }
+        }
+    }
+
     /// The players' map items for this tick (`map_items`): each player without the client's HUD holds the item their
     /// phase and team call for, and every map is repainted when its picture changed. The map ids are saved when new ones
     /// were made.

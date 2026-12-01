@@ -248,3 +248,16 @@ fn spawn_distance_spreads_the_teams_and_keeps_their_respawn_there() {
     }
     assert_eq!(spread_commands(0), Vec::<String>::new(), "0: every team at one spawn");
 }
+
+#[test]
+fn the_starting_kit_comes_back_after_a_death_unless_the_inventory_is_kept() {
+    let (mut session, mut host) = lobby(None);
+    run(&mut session, &mut host, "kit add bread 8");
+    start(&mut session, &mut host);
+    host.take_commands();
+    session.on_respawn(&mut host, ALICE);
+    assert_eq!(host.take_commands(), ["give Alice minecraft:bread 8"]);
+    run(&mut session, &mut host, "keepinventory on");
+    session.on_respawn(&mut host, ALICE);
+    assert_eq!(host.take_commands(), Vec::<String>::new());
+}

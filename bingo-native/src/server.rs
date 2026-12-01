@@ -1107,6 +1107,12 @@ pub fn player_logged_in(host: &mut dyn mod_api::ServerHost, uuid: u128, name: &s
     });
 }
 
+pub fn player_respawned(host: &mut dyn mod_api::ServerHost, uuid: u128) {
+    guarded("player respawned", || {
+        with_session(|s| s.on_respawn(&mut ServerAdapter { host: &mut *host }, uuid))
+    });
+}
+
 pub fn player_logged_out(host: &mut dyn mod_api::ServerHost, uuid: u128) {
     guarded("player logged out", || {
         with_session(|s| s.on_leave(&mut ServerAdapter { host: &mut *host }, uuid))
