@@ -454,6 +454,8 @@ fn start_sends_the_team_commands_and_spreads_the_players_when_there_are_two_team
             "tp @a[team=bingo_blue,tag=!bingo_spread] Bob",
             "tag Alice remove bingo_spread",
             "tag Bob remove bingo_spread",
+            "execute as Alice at Alice run spawnpoint Alice ~ ~ ~",
+            "execute as Bob at Bob run spawnpoint Bob ~ ~ ~",
             "gamemode survival Alice",
             "gamemode survival Bob",
         ]

@@ -230,3 +230,21 @@ fn with_elytra_on_neither_elytra_nor_rockets_are_dealt() {
     let on = dealt("elytra on");
     assert_eq!((on.len(), on.iter().filter(feature).count()), (25, 0));
 }
+
+fn spread_commands(distance: u32) -> Vec<String> {
+    let (mut session, mut host) = lobby(Some((0, 1000)));
+    run(&mut session, &mut host, &format!("spawndistance {distance}"));
+    host.take_commands();
+    start(&mut session, &mut host);
+    host.take_commands().into_iter().filter(|line| line.contains("spread") || line.contains("spawnpoint")).collect()
+}
+
+#[test]
+fn spawn_distance_spreads_the_teams_and_keeps_their_respawn_there() {
+    let commands = spread_commands(50);
+    assert!(commands.contains(&"spreadplayers 0 0 800 1600 false @a[tag=bingo_spread]".to_string()), "{commands:?}");
+    for name in ["Alice", "Bob"] {
+        assert!(commands.contains(&format!("execute as {name} at {name} run spawnpoint {name} ~ ~ ~")), "{commands:?}");
+    }
+    assert_eq!(spread_commands(0), Vec::<String>::new(), "0: every team at one spawn");
+}

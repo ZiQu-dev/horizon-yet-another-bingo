@@ -1787,7 +1787,8 @@ impl Session {
             }
             self.added_teams.push(key.to_string());
         }
-        if let Some((_, spread)) = self.options.spread {
+        // A distance of 0 is one spawn point for every team (`createSpawnpoints`): the players stay together.
+        if let Some((_, spread)) = self.options.spread.filter(|_| self.rules.spawn_distance > 0) {
             let distance = (self.rules.spawn_distance as i32).saturating_mul(16).max(16);
             let spread = spread.max(distance.saturating_mul(2));
             // Horizon's `spreadplayers ... true` groups remote players into one "team", so the first member of each
@@ -1811,6 +1812,10 @@ impl Session {
                 }
                 for (_, name) in &reps {
                     host.command(&format!("tag {name} remove {SPREAD_TAG}"));
+                }
+                // A death brings a player back to their team's spawn (`teleportPlayer`'s forced spawn point).
+                for player in players.iter().filter(|player| self.teams.team_of(player.uuid).is_some()) {
+                    host.command(&format!("execute as {0} at {0} run spawnpoint {0} ~ ~ ~", player.name));
                 }
             }
         }
