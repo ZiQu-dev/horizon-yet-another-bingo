@@ -604,7 +604,7 @@ fn the_saved_game_is_written_when_play_begins_and_at_each_change_during_play() {
     host.online.push(player(CAROL, "Carol"));
     session.on_join(&mut host, &player(CAROL, "Carol"));
     assert_eq!(saved(&host).unwrap()["spectators"], json!([uuid(CAROL)]));
-    assert_eq!(run(&mut session, &mut host, Some(CAROL), "join red"), "Moved player Carol onto team Red!");
+    assert_eq!(run(&mut session, &mut host, None, "join red Carol"), "Moved player Carol onto team Red!");
     let members = saved(&host).unwrap()["members"].clone();
     assert!(members.as_array().unwrap().contains(&json!({ "uuid": uuid(CAROL), "team": "bingo_red" })), "{members}");
 

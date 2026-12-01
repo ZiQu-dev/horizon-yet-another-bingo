@@ -553,13 +553,14 @@ fn a_player_who_joins_a_running_game_watches_until_they_join_a_playing_team() {
     assert!(host.take_commands().contains(&"gamemode spectator Carol".to_string()));
 
     // A team that does not play in this game is refused.
-    assert!(run(&mut session, &mut host, Some(CAROL), "join green").contains("is not playing"));
+    assert!(run(&mut session, &mut host, None, "join green Carol").contains("is not playing"));
     assert!(host.take_commands().is_empty());
 
-    assert_eq!(run(&mut session, &mut host, Some(CAROL), "join red"), "Moved player Carol onto team Red!");
+    // Only an operator joins a team once the game runs (`JoinCommand`), here the console.
+    assert_eq!(run(&mut session, &mut host, None, "join red Carol"), "Moved player Carol onto team Red!");
     assert_eq!(
         host.take_commands(),
-        ["team join bingo_red Carol", "gamemode survival Carol", "tp Carol Alice"]
+        ["team join bingo_red Carol", "gamemode survival Carol", "clear Carol", "tp Carol Alice"]
     );
 }
 
@@ -617,6 +618,9 @@ fn a_reset_forgets_the_votes_of_the_last_game() {
 
     // Reset, then a second game that ends. Alice's old vote must not count for her now.
     run(&mut session, &mut host, None, "reset");
+    // Back in the lobby the teams are gone (`keepTeamsAfterRoundEnds` is off).
+    run(&mut session, &mut host, Some(ALICE), "join red");
+    run(&mut session, &mut host, Some(BOB), "join blue");
     run(&mut session, &mut host, None, "start");
     run(&mut session, &mut host, None, "end");
     host.take();

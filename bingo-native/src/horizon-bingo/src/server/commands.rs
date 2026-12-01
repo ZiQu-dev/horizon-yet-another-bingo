@@ -21,6 +21,8 @@ pub enum Command {
     Defaults,
     ShuffleTeams(usize),
     Join(String),
+    /// `join <team> <player>`: moves another player (operators).
+    JoinPlayer(String, String),
     Spectator,
     Ready,
     ReadyCancel,
@@ -195,7 +197,8 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "join" => match args.as_slice() {
             [] => Err("Usage: join <team>".to_string()),
             [team] => Ok(Command::Join(team.to_string())),
-            _ => Err("Too many arguments for 'join'. Usage: join <team>".to_string()),
+            [team, player] => Ok(Command::JoinPlayer(team.to_string(), player.to_string())),
+            _ => Err("Too many arguments for 'join'. Usage: join <team> [player]".to_string()),
         },
         "timelimit" => match args.as_slice() {
             [] => Err("Usage: timelimit <minutes|off>".to_string()),
@@ -292,7 +295,8 @@ pub fn requires_op(command: &Command) -> bool {
         | Command::Reroll
         | Command::TeamCount(_)
         | Command::Resume
-        | Command::StatsOf(_) => true,
+        | Command::StatsOf(_)
+        | Command::JoinPlayer(..) => true,
         Command::Kit(command) => command.changes(),
         Command::Help
         | Command::Status

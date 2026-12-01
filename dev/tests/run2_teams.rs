@@ -3,10 +3,11 @@
 use horizon_bingo::buf::{decode, encode};
 use horizon_bingo::ready::SetReadyPacket;
 use horizon_bingo::ready_update::ReadyUpdatePacket;
+use horizon_bingo::server::commands::VoteChoice;
 use horizon_bingo::server::game::GameOptions;
 use horizon_bingo::server::host::ServerHost;
 use horizon_bingo::server::lobby_scene::{self, Click};
-use horizon_bingo::server::ready::ReadyOptions;
+use horizon_bingo::server::ready::{vote_id, ReadyOptions};
 use horizon_bingo::server::session::{Session, SessionOptions};
 use horizon_bingo::server::texts::Line;
 use horizon_bingo::server::types::Player;
@@ -270,4 +271,93 @@ fn an_operators_vote_locks_the_choice_and_ready_cancel_stops_the_countdown() {
     s.ticks(20 * 700);
     assert!(s.session.is_postgame());
     assert!(!s.ready_screen(BOB).is_running);
+}
+
+#[test]
+fn joining_in_the_lobby_colours_the_name_at_once_and_a_return_to_the_lobby_clears_the_teams() {
+    let mut s = Server::new();
+    s.connect(ALICE, "Alice");
+    s.pad(ALICE, "bingo_red");
+    for line in ["team add bingo_red", "team modify bingo_red color red", "team join bingo_red Alice"] {
+        assert!(s.host.commands.iter().any(|c| c == line), "{line}");
+    }
+    s.run(ALICE, "join spectators");
+    assert!(s.host.commands.iter().any(|c| c == "team leave Alice"));
+
+    let mut s = ended_game(&THREE[..2]);
+    s.packet(ALICE, true, Some(vote_id(VoteChoice::ReturnToLobby)));
+    s.run(BOB, "ready lobby");
+    assert!(s.session.is_pregame());
+    s.ticks(20);
+    assert!(!s.ready_screen(ALICE).is_running, "nobody has a team any more");
+    assert!(s.run(ALICE, "ready").starts_with("You cannot ready up"));
+}
+
+#[test]
+fn the_next_round_keeps_the_teams() {
+    let mut s = ended_game(&THREE[..2]);
+    s.host.commands.clear();
+    s.run(ALICE, "ready next_round");
+    s.run(BOB, "ready next_round");
+    s.ticks(5);
+    assert!(s.playing());
+    for line in ["team join bingo_red Alice", "team join bingo_blue Bob"] {
+        assert!(s.host.commands.iter().any(|c| c == line), "{line}");
+    }
+}
+
+#[test]
+fn a_shuffle_and_an_operators_move_tell_the_moved_player() {
+    let mut s = two_on_teams();
+    s.host.operators.push(ALICE);
+    assert_eq!(s.run(ALICE, "join green Bob"), "Moved player Bob onto team Green!");
+    assert!(s.host.told.contains(&(BOB, "\u{27be} You have been moved to [Green Team]".to_string())), "{:?}", s.host.told);
+    s.run(ALICE, "join spectators Bob");
+    assert!(s.host.told.contains(&(BOB, "\u{27be} You have been moved to spectators".to_string())), "{:?}", s.host.told);
+}
+
+fn playing_three() -> Server {
+    let mut s = Server::new();
+    for (uuid, name, team) in THREE {
+        s.connect(uuid, name);
+        s.pad(uuid, team);
+    }
+    s.run(ALICE, "start");
+    s.ticks(5);
+    assert!(s.playing());
+    s
+}
+
+#[test]
+fn only_an_operator_may_join_a_team_once_the_game_runs() {
+    let mut s = playing_three();
+    s.connect(4, "Dan");
+    assert_eq!(s.run(4, "join red"), "Cannot join a team - The game has already started!");
+    s.host.operators.push(ALICE);
+    s.host.commands.clear();
+    assert_eq!(s.run(ALICE, "join red Dan"), "Moved player Dan onto team Red!");
+    for line in ["team join bingo_red Dan", "gamemode survival Dan", "clear Dan", "tp Dan Alice"] {
+        assert!(s.host.commands.iter().any(|c| c == line), "{line}: {:?}", s.host.commands);
+    }
+}
+
+#[test]
+fn a_team_emptied_during_the_round_stays_in_the_round_and_the_ranking() {
+    let mut s = playing_three();
+    s.host.commands.clear();
+    assert_eq!(s.run(CAROL, "join spectators"), "You are now a spectator.");
+    assert!(s.host.commands.iter().any(|c| c == "gamemode spectator Carol"));
+    s.ticks(40);
+    assert!(s.playing(), "the others play on");
+    let rows = s.session.sidebar_rows(&s.host.online).expect("a sidebar");
+    assert!(format!("{rows:?}").contains("Green"), "{rows:?}");
+    let saved = s.session.snapshot_json();
+    let mut restored = Server::new();
+    restored.session.restore_from_json(&saved).expect("the round restores");
+    assert!(format!("{:?}", restored.session.sidebar_rows(&s.host.online)).contains("Green"));
+    s.host.sent.clear();
+    s.run(ALICE, "end");
+    s.ticks(2);
+    let (_, _, payload) = s.host.sent.iter().find(|(to, path, _)| *to == ALICE && path.starts_with("game_over")).expect("the end screen");
+    assert!(String::from_utf8_lossy(payload).contains("bingo_green"), "the empty team is ranked");
 }

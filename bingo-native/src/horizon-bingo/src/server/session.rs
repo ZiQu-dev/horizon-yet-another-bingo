@@ -473,6 +473,10 @@ impl Session {
             self.gather_in_lobby(host);
             // PREGAME: everyone is in adventure mode (`PlayerController.updateGameMode`), so the lobby cannot be built in.
             host.command(&format!("gamemode adventure {}", player.name));
+            // Leaving took their team here; the server's team list still has them on it.
+            if !self.added_teams.is_empty() && self.teams.team_of(player.uuid).is_none() {
+                host.command(&format!("team leave {}", player.name));
+            }
         }
         send(host, player.uuid, self.game_status());
         match self.game.status() {
@@ -692,7 +696,7 @@ impl Session {
     /// is announced to the players who keep `leadingMessages` on. Nothing with a single team, and nothing when the change
     /// ended the game, as `postTickCards` returns before the leader is checked (`sendTeamLeading`, `sendTeamTied`).
     fn announce_leader(&self, host: &mut dyn ServerHost, before: &Standing) {
-        if self.game.status() != GameStatus::Playing || !SHOW_LEADING_TEAM || self.teams.teams().len() < 2 {
+        if self.game.status() != GameStatus::Playing || !SHOW_LEADING_TEAM || self.round_teams().len() < 2 {
             return;
         }
         let leader = self.leader();
@@ -728,7 +732,7 @@ impl Session {
         if self.rules.win_condition == WinCondition::ReplaceGoals {
             self.replace_scored_goals(host);
         }
-        let keys: Vec<String> = self.teams.teams().into_iter().map(str::to_string).collect();
+        let keys: Vec<String> = self.round_teams().into_iter().map(str::to_string).collect();
         let at = self.elapsed_ms_u64();
         let mut newly = Vec::new();
         for key in &keys {
@@ -868,7 +872,7 @@ impl Session {
         let ends = if self.is_multi() {
             round_ends(self.rules.end_when, &self.rounds_view())
         } else {
-            scoring::game_should_end(self.rules.end_when, self.reached.len(), self.teams.teams().len())
+            scoring::game_should_end(self.rules.end_when, self.reached.len(), self.round_teams().len())
         };
         if ends {
             self.end_game(host, self.reached.first().cloned());
@@ -885,8 +889,7 @@ impl Session {
 
     /// Every team's round as `multicard` takes it: the card it plays (or its finish), its completions and its progress.
     fn rounds_view(&self) -> Vec<TeamRound> {
-        self.teams
-            .teams()
+        self.round_teams()
             .into_iter()
             .map(|key| {
                 let state = match self.finished.get(key) {
@@ -1335,6 +1338,7 @@ impl Session {
             Command::Defaults => self.set_rule(host, |rules| *rules = Options::default(), "rules"),
             Command::ShuffleTeams(count) => self.shuffle_teams(host, count),
             Command::Join(team) => self.join_team(host, player, &team),
+            Command::JoinPlayer(team, name) => self.join_other(host, player, &team, &name),
             Command::Spectator => self.become_spectator(host, player),
             Command::Ready => self.toggle_ready(host, player),
             Command::ReadyCancel => self.cancel_ready(host),
@@ -1751,15 +1755,14 @@ impl Session {
     /// and with `spread` the players are spread out.
     fn add_teams_to_server(&mut self, host: &mut dyn ServerHost, players: &[Player]) {
         for key in self.teams.teams() {
-            host.command(&format!("team add {key}"));
-            let color = teams::preset(key).map_or("WHITE", |preset| preset.color).to_ascii_lowercase();
-            host.command(&format!("team modify {key} color {color}"));
+            // Added again even when the lobby added it: a failed `team add` only logs, and the list is then right.
+            self.added_teams.retain(|added| added != key);
+            self.add_server_team(host, key);
             for member in self.teams.members(key) {
                 if let Some(player) = players.iter().find(|player| player.uuid == member) {
                     host.command(&format!("team join {key} {}", player.name));
                 }
             }
-            self.added_teams.push(key.to_string());
         }
         if let Some((_, spread)) = self.options.spread {
             let distance = (self.rules.spawn_distance as i32).saturating_mul(16).max(16);
@@ -1860,7 +1863,7 @@ impl Session {
             }
         }
         send(host, player, wire::open_card(own));
-        for key in self.teams.teams() {
+        for key in self.round_teams() {
             send(host, player, wire::score_update(own == Some(key), key, self.score(key)));
         }
     }
@@ -2106,6 +2109,8 @@ impl Session {
         self.objective_runtime.clear();
         self.flashes.clear();
         self.ready.clear();
+        // Entering PREGAME, everyone chooses again (`TeamController`, `keepTeamsAfterRoundEnds` false by default).
+        self.teams = Teams::new();
         self.seed = self.seed.wrapping_add(1);
         self.send_ready_updates(host);
     }
@@ -2157,7 +2162,7 @@ impl Session {
     /// team, and the squares that are not replaced stay as they are.
     fn replace_scored_goals(&mut self, host: &mut dyn ServerHost) {
         let goal = self.rules.goal;
-        let teams: Vec<String> = self.teams.teams().into_iter().map(str::to_string).collect();
+        let teams: Vec<String> = self.round_teams().into_iter().map(str::to_string).collect();
         let mut replaced: BTreeSet<usize> = BTreeSet::new();
         for key in &teams {
             if self.finished.contains_key(key) {
@@ -2207,8 +2212,7 @@ impl Session {
     /// Every team's found squares on card `index`, in the order of the presets, for [`wire::card_tiles_seen`]. Teams on
     /// another card are left out: their squares are not on this one.
     fn found_on(&self, index: usize) -> Vec<(&'static str, &[usize])> {
-        self.teams
-            .teams()
+        self.round_teams()
             .into_iter()
             .filter(|&key| self.card_index_of(key) == index)
             .filter_map(|key| self.progress.get(key).map(|progress| (key, progress.found.as_slice())))
@@ -2310,7 +2314,7 @@ impl Session {
 
     /// Scores the objective squares of every team's card: the poll of [`OBJECTIVE_POLL_TICKS`].
     fn poll_objectives(&mut self, host: &mut dyn ServerHost) {
-        let teams: Vec<String> = self.teams.teams().into_iter().map(str::to_string).collect();
+        let teams: Vec<String> = self.round_teams().into_iter().map(str::to_string).collect();
         for team in teams {
             if self.game.status() != GameStatus::Playing {
                 break;
@@ -2406,7 +2410,7 @@ impl Session {
         let seconds = remaining / 1000;
         let title = format!("{:02}:{:02} left", seconds / 60, seconds % 60);
         let online: Vec<u128> = host.players().iter().map(|player| player.uuid).collect();
-        for key in self.teams.teams() {
+        for key in self.round_teams() {
             let id = format!("bingo:{key}");
             for member in self.teams.members(key) {
                 // A player who sent no settings sees the bar; one who turned `bossbar` off does not.
@@ -2445,8 +2449,7 @@ impl Session {
 
     /// The teams that play, as the sidebar shows them, in preset order: names, colours, symbols, scores and finish times.
     fn sidebar_teams(&self, online: &[Player]) -> Vec<super::sidebar::Standing> {
-        self.teams
-            .teams()
+        self.round_teams()
             .into_iter()
             .filter_map(|key| {
                 let preset = teams::preset(key)?;
@@ -2549,7 +2552,7 @@ impl Session {
         if let Some(remaining_ms) = self.game.remaining_ms() {
             lines[0].push_str(&format!(" Time left: {} s.", remaining_ms / 1000));
         }
-        for key in self.teams.teams() {
+        for key in self.round_teams() {
             let score = self.score(key);
             lines.push(format!(
                 "{}: {} players, {} items, {} lines",
@@ -2572,7 +2575,12 @@ impl Session {
         if let Err(error) = teams.shuffle(&online, count, &mut self.rng) {
             return error;
         }
-        self.teams = teams;
+        let before = std::mem::replace(&mut self.teams, teams);
+        for &player in &online {
+            if before.team_of(player) != self.teams.team_of(player) {
+                self.team_moved(host, player);
+            }
+        }
         self.send_ready_updates(host);
         self.say(texts::shuffle_success())
     }
@@ -2587,14 +2595,22 @@ impl Session {
             return self.become_spectator(host, Some(player));
         }
         if self.game.status() == GameStatus::Playing {
+            // `JoinCommand`: once the game has started only `command.join_player` (operators) may join a team.
+            if !host.is_operator(player) {
+                return self.say(texts::join_game_started());
+            }
             return self.join_midgame(host, player, team);
         }
         if self.game.status() != GameStatus::Pregame {
             return "Teams can be changed only before the game starts.".to_string();
         }
+        let before = self.teams.team_of(player);
         // Changing teams keeps the ready flag (`ReadyController.onChangeTeam` only un-readies a player who left their team).
         if self.teams.join(player, team).is_err() {
             return self.say(texts::team_does_not_exist(team));
+        }
+        if before != self.teams.team_of(player) {
+            self.sync_team(host, player);
         }
         self.send_ready_updates(host);
         host.play_sound(player, super::lobby_scene::SOUND_TEAM_CHANGED);
@@ -2602,10 +2618,103 @@ impl Session {
         self.say(texts::joined_team(&name, team_name(team)))
     }
 
-    /// `/bingo spectator`: the player leaves their team and watches.
+    /// `/join <team> <player>` (operators): moves another online player, who is told; the caller gets the answer.
+    fn join_other(&mut self, host: &mut dyn ServerHost, caller: Option<u128>, team: &str, name: &str) -> String {
+        let Some(target) = host.players().into_iter().find(|p| p.name.eq_ignore_ascii_case(name)) else {
+            return format!("{name} is not online.");
+        };
+        let spectators = team == "spectators";
+        match self.game.status() {
+            GameStatus::Pregame if spectators => {
+                self.become_spectator(host, Some(target.uuid));
+            }
+            GameStatus::Pregame => {
+                if self.teams.join(target.uuid, team).is_err() {
+                    return self.say(texts::team_does_not_exist(team));
+                }
+                self.send_ready_updates(host);
+            }
+            GameStatus::Playing if spectators => {
+                self.become_spectator(host, Some(target.uuid));
+            }
+            GameStatus::Playing => {
+                let answer = self.join_midgame(host, target.uuid, team);
+                if self.teams.team_of(target.uuid) != teams::preset(team).map(|preset| preset.key) {
+                    return answer;
+                }
+            }
+            _ => return "Teams can be changed only before or during the game.".to_string(),
+        }
+        let line = if spectators {
+            texts::joined_spectators(&target.name)
+        } else {
+            texts::joined_team(&target.name, team_name(team))
+        };
+        if caller != Some(target.uuid) {
+            if self.game.status() == GameStatus::Pregame && !spectators {
+                self.team_moved(host, target.uuid);
+            } else {
+                self.tell_team_change(host, target.uuid);
+            }
+        }
+        self.say(line)
+    }
+
+    /// A player moved by someone else (a shuffle, an operator) gets the new team on the server and is told of it.
+    fn team_moved(&mut self, host: &mut dyn ServerHost, player: u128) {
+        self.sync_team(host, player);
+        self.tell_team_change(host, player);
+    }
+
+    /// `You have been moved to ...` (`TeamService.joinTeam` and `joinSpectators`).
+    fn tell_team_change(&self, host: &mut dyn ServerHost, player: u128) {
+        let line = match self.teams.team_of(player) {
+            Some(key) => texts::team_changed(&format!("[{} Team]", teams::preset(key).map_or(key, |preset| preset.name))),
+            None => texts::moved_to_spectators(),
+        };
+        host.tell_line(player, &line);
+    }
+
+    /// Keeps the server's team list in step with the player's team, so their name is coloured in the lobby too (the
+    /// original puts them on the vanilla team as they join, `TeamService.joinTeam`).
+    fn sync_team(&mut self, host: &mut dyn ServerHost, player: u128) {
+        let name = player_name(&*host, player);
+        match self.teams.team_of(player) {
+            Some(key) => {
+                self.add_server_team(host, key);
+                host.command(&format!("team join {key} {name}"));
+            }
+            None => host.command(&format!("team leave {name}")),
+        }
+    }
+
+    /// Adds a team to the server's team list with its colour, once until the reset removes it.
+    fn add_server_team(&mut self, host: &mut dyn ServerHost, key: &str) {
+        if self.added_teams.iter().any(|added| added == key) {
+            return;
+        }
+        host.command(&format!("team add {key}"));
+        let color = teams::preset(key).map_or("WHITE", |preset| preset.color).to_ascii_lowercase();
+        host.command(&format!("team modify {key} color {color}"));
+        self.added_teams.push(key.to_string());
+    }
+
+    /// The teams of the round, in preset order: those with members, and those that started it and are empty now (the
+    /// original keeps a preset team that everyone left, with its score).
+    fn round_teams(&self) -> Vec<&'static str> {
+        let with_members = self.teams.teams();
+        teams::PRESETS
+            .iter()
+            .map(|preset| preset.key)
+            .filter(|key| with_members.contains(key) || self.progress.contains_key(*key))
+            .collect()
+    }
+
+    /// `/bingo spectator` and `join spectators`: the player leaves their team and watches, before the game or during it.
     fn become_spectator(&mut self, host: &mut dyn ServerHost, player: Option<u128>) -> String {
-        if self.game.status() != GameStatus::Pregame {
-            return "Teams can be changed only before the game starts.".to_string();
+        let status = self.game.status();
+        if !matches!(status, GameStatus::Pregame | GameStatus::Playing) {
+            return "Teams can be changed only before or during the game.".to_string();
         }
         let Some(player) = player else {
             return "Only a player can become a spectator.".to_string();
@@ -2613,9 +2722,20 @@ impl Session {
         let was_on_team = self.teams.team_of(player).is_some();
         self.teams.spectate(player);
         if was_on_team {
-            self.ready.set_ready(player, false);
+            self.sync_team(host, player);
         }
-        self.send_ready_updates(host);
+        if status == GameStatus::Playing {
+            // `PlayerController.updateGameMode` of a player who left the game.
+            let name = player_name(&*host, player);
+            host.command(&format!("gamemode spectator {name}"));
+            self.send_round(host, player);
+            self.save_playing(host);
+        } else {
+            if was_on_team {
+                self.ready.set_ready(player, false);
+            }
+            self.send_ready_updates(host);
+        }
         "You are now a spectator.".to_string()
     }
 
@@ -2776,7 +2896,7 @@ impl Session {
             .collect();
         // The roster: everyone on a team at the end, online or not. A name that is not online comes from the history.
         let mut roster = Vec::new();
-        for key in self.teams.teams() {
+        for key in self.round_teams() {
             for uuid in self.teams.members(key) {
                 let name = match players.iter().find(|player| player.uuid == uuid) {
                     Some(player) => player.name.clone(),
@@ -2806,23 +2926,31 @@ impl Session {
         self.history.push(entry);
     }
 
-    /// `join <team>` while the game runs: allowed only for a spectator (or a player with no team) and only onto a team
-    /// that already plays. The player becomes a survival player at their team's spawn.
+    /// `join <team>` while the game runs, for an operator or a player an operator moves: onto a team that plays this
+    /// round. The player starts afresh on it (`updateGameMode(forceReset)`): emptied, with the kit, at a teammate.
+    // PORT-GAP: the original can also open a new team mid-game, with its own spawn and card.
     fn join_midgame(&mut self, host: &mut dyn ServerHost, player: u128, team: &str) -> String {
-        if self.teams.team_of(player).is_some() {
-            return "Teams can be changed only before the game starts.".to_string();
-        }
         let key = format!("bingo_{}", team.to_lowercase().trim_start_matches("bingo_"));
         if !self.progress.contains_key(&key) {
             return format!("{} is not playing in this game.", team_name(&key));
+        }
+        if self.teams.team_of(player) == teams::preset(&key).map(|preset| preset.key) {
+            return self.say(texts::already_on_team(team_name(&key)));
         }
         let teammate = self.teams.members(&key).into_iter().find_map(|member| host.players().into_iter().find(|p| p.uuid == member));
         if let Err(error) = self.teams.join(player, &key) {
             return error;
         }
         let name = player_name(host, player);
-        host.command(&format!("team join {key} {name}"));
+        self.sync_team(host, player);
         host.command(&format!("gamemode survival {name}"));
+        host.command(&format!("clear {name}"));
+        if self.rules.elytra {
+            host.command(&format!("give {name} elytra"));
+        }
+        for command in self.rules.kit.give_commands(&name) {
+            host.command(&command);
+        }
         if let Some(teammate) = teammate {
             host.command(&format!("tp {name} {}", teammate.name));
         }
@@ -3032,8 +3160,11 @@ impl Session {
         Some(match winner {
             VoteChoice::NextRound => {
                 // The original's NEXT_ROUND: reset the round, then start it at once, ignoring the warnings.
+                // `STARTING_NEXT_ROUND` puts the teams of the last round back (`TeamController`); a return to the lobby does not.
+                let teams = self.teams.clone();
                 let events = self.game.reset();
                 self.dispatch(host, events);
+                self.teams = teams;
                 match self.start_game(host, true) {
                     Ok(()) => self.say(texts::vote_starts_next_round()),
                     Err(error) => error,
@@ -3056,7 +3187,7 @@ impl Session {
         let ended_by_rule = if self.is_multi() {
             round_ends(self.rules.end_when, &self.rounds_view())
         } else {
-            scoring::game_should_end(self.rules.end_when, self.reached.len(), self.teams.teams().len())
+            scoring::game_should_end(self.rules.end_when, self.reached.len(), self.round_teams().len())
         };
         let choice = self.resume_choice();
         match self.game.resume(self.options.extend_secs) {
@@ -3084,7 +3215,7 @@ impl Session {
     fn resume_choice(&self) -> resume::Resume {
         resume::choose(resume::Situation {
             no_team_finished: self.finished.is_empty(),
-            unfinished_teams: self.finished.len() < self.teams.teams().len(),
+            unfinished_teams: self.finished.len() < self.round_teams().len(),
             near_time_limit: resume::near_time_limit(self.game.remaining_ms()),
         })
     }

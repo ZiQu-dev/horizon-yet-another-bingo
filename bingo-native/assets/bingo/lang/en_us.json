@@ -552,6 +552,7 @@
   "bingo.title.button": "BINGO!",
   "bingo.title.hint.create_world": "No world named \"{folder}\" yet: create one, then press again.",
   "bingo.title.hint.not_permitted": "This build of BINGO! may not open worlds from the title screen.",
+  "bingo.native.join_game_started": "Cannot join a team - The game has already started!",
   "bingo.native.team_reached_goal": "%s reached the goal!",
   "bingo.native.game_continues": "The game continues.",
   "bingo.native.stalemate_no_team_can_win": "A stalemate: no team can win the card, so the game ends.",

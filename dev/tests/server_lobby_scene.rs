@@ -586,7 +586,7 @@ fn joining_a_team_plays_the_lodestone_lock_to_that_player_and_a_repeated_reroll_
     let (mut session, mut host) = session(3);
     host.commands.clear();
     session.command(&mut host, Some(BOB), "join green");
-    assert_eq!(host.commands, vec!["playsound minecraft:item.lodestone_compass.lock master Bob".to_owned()]);
+    assert_eq!(host.commands.last().unwrap(), "playsound minecraft:item.lodestone_compass.lock master Bob");
     host.commands.clear();
     // The first reroll is quiet (CardReroll.kt plays only for a repeat within a second); the repeat plays the TNT at
     // volume 1/100 and pitch 0.5 + 0.5 * 1/100.

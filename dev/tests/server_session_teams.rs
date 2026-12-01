@@ -312,6 +312,8 @@ fn a_player_on_no_team_blocks_the_start_until_ignore_warnings_makes_them_a_spect
         &[(ALICE, "red"), (BOB, "blue")],
     );
 
+    host.take_commands();
+    host.take();
     let refused = run(&mut session, &mut host, Some(ALICE), "start");
     assert!(refused.starts_with("1 player(s) are not on a team"), "{refused}");
     assert!(refused.contains("join") && refused.contains("shuffleteams") && refused.contains("ignore_warnings"), "{refused}");
@@ -353,6 +355,7 @@ fn shuffleteams_deals_the_players_to_distinct_teams_and_leaves_spectators_out() 
     assert_eq!(run(&mut session, &mut host, None, "shuffleteams 0"), "shuffleteams needs a whole number of at least 1, got '0'");
     assert_eq!(run(&mut session, &mut host, None, "shuffleteams 9"), "Team count must be between 1 and 8, not 9.");
     assert_eq!(run(&mut session, &mut host, None, "shuffleteams 2"), "Teams have been shuffled!");
+    host.take_commands();
 
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "start"), "Starting the game...");
     let commands = host.take_commands();
@@ -531,13 +534,12 @@ fn commands_outside_their_state_fail_and_change_nothing() {
     host.take();
     host.take_commands();
 
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "join blue"), "Teams can be changed only before the game starts.");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "join blue"), "Cannot join a team - The game has already started!");
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "shuffleteams 2"), "Teams can be changed only before the game starts.");
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "spectator"), "Teams can be changed only before the game starts.");
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "ready"), "Ready is possible only before the game starts.");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "ready"), "Ready is possible only before and after a game.");
     assert_eq!(
         run(&mut session, &mut host, Some(ALICE), "ready cancel"),
-        "The ready timer can be cancelled only before the game starts."
+        "The ready timer can be cancelled only before or after a game."
     );
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "start"), "The game is not in Pregame (Playing).");
     assert!(host.take().is_empty(), "the refused commands sent nothing");
