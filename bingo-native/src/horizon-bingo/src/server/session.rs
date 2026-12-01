@@ -1076,6 +1076,7 @@ impl Session {
             auto_shuffle: rules.team_auto_shuffle,
             teams: rules.team_count,
             goal: rules.goal,
+            replace_goals: rules.win_condition == WinCondition::ReplaceGoals,
             time_limit: self.time_limit_minutes(),
             difficulty: super::difficulty::PRESETS.iter().position(|(_, counts)| *counts == rules.tier_counts),
             mode: rules.mode,
@@ -1361,7 +1362,19 @@ impl Session {
             Command::Reroll => self.reroll(host, player),
             Command::TeamCount(teams) => self.set_rule(host, |rules| rules.team_count = teams, "team count"),
             Command::Card => self.open_card(host, player),
-            Command::Goal(goal) => self.set_rule(host, |rules| rules.goal = goal, "goal"),
+            Command::Goal(goal) => self.set_rule(
+                host,
+                |rules| {
+                    // `setGoal`: at most a full card, unless scored goals are replaced.
+                    rules.goal = match goal {
+                        _ if rules.win_condition == WinCondition::ReplaceGoals => goal,
+                        Goal::Lines(n) => Goal::Lines(n.min(11)),
+                        Goal::Items(n) => Goal::Items(n.min(CARD_SQUARES as u32)),
+                        Goal::FullCard => Goal::FullCard,
+                    };
+                },
+                "goal",
+            ),
             Command::Mode(mode) => self.set_rule(
                 host,
                 |rules| {

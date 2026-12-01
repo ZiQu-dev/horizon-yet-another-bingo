@@ -8,6 +8,7 @@ use horizon_bingo::server::game::GameOptions;
 use horizon_bingo::server::host::ServerHost;
 use horizon_bingo::server::lobby_scene::{self, Click, PanelState, Tile};
 use horizon_bingo::server::menu::{self, Outcome, Page, View};
+use horizon_bingo::server::options::Goal;
 use horizon_bingo::server::ready::ReadyOptions;
 use horizon_bingo::server::session::{Session, SessionOptions};
 use horizon_bingo::server::texts::Line;
@@ -398,4 +399,67 @@ fn reset_defaults_asks_first_and_resets_every_option_with_the_time_limit() {
     start(&mut world);
     assert_eq!(world.card_tiers(), [0, 0, 0, 9, 16]);
     assert_eq!(world.game()["timeLimitSecs"], Value::Null);
+}
+
+#[test]
+fn the_goal_tiles_step_switch_and_decide_when_the_next_game_is_won() {
+    let mut world = World::new(&[(ALICE, "Alice")]);
+    assert_eq!(world.click(ALICE, true, Tile::GoalFewer), Seen::Nothing);
+    assert!(matches!(world.click(ALICE, true, Tile::GoalMore), Seen::Ran(line, _) if line == "goal lines 2"));
+    assert!(world.tile_text(Tile::GoalValue).contains("bingo.game.line_count_2"));
+    assert_eq!(world.click(ALICE, true, Tile::GoalValue), Seen::Nothing);
+    for _ in 0..20 {
+        world.click(ALICE, true, Tile::GoalMore);
+    }
+    assert_eq!(world.session.rules().goal, Goal::Lines(11));
+    assert!(world.tile_text(Tile::GoalValue).contains("bingo.goal.full_card"));
+    // The switch: a full card of lines is a full card of items, and back.
+    world.click(ALICE, true, Tile::GoalKind);
+    assert!(world.tile_text(Tile::GoalKind).contains("bingo.goal.items"));
+    assert!(world.tile_text(Tile::GoalValue).contains("bingo.goal.full_card"));
+    world.click(ALICE, true, Tile::GoalKind);
+    assert_eq!(world.session.rules().goal, Goal::Lines(11));
+    for _ in 0..9 {
+        world.click(ALICE, true, Tile::GoalFewer);
+    }
+    world.click(ALICE, true, Tile::GoalKind);
+    assert_eq!(world.session.rules().goal, Goal::Items(2));
+    // A typed goal is held to a full card (`setGoal`).
+    world.command(ALICE, "goal items 60");
+    assert_eq!(world.session.rules().goal, Goal::Items(25));
+    world.command(ALICE, "goal items 3");
+    // The next game is won with the third item, not before.
+    start(&mut world);
+    let card = world.game()["card"].clone();
+    let items: Vec<String> = card.as_array().or_else(|| card["squares"].as_array()).unwrap()[..3]
+        .iter()
+        .map(|square| square["item"].as_str().unwrap().to_string())
+        .collect();
+    let held: HashMap<String, u32> = items[..2].iter().map(|item| (item.clone(), 1)).collect();
+    world.session.on_inventory(&mut world.host, ALICE, &held);
+    world.tick(5);
+    assert!(world.playing());
+    let held: HashMap<String, u32> = items.iter().map(|item| (item.clone(), 1)).collect();
+    world.session.on_inventory(&mut world.host, ALICE, &held);
+    world.tick(5);
+    assert!(world.session.is_postgame());
+}
+
+#[test]
+fn with_replace_goals_the_goal_tiles_go_past_a_full_card() {
+    let mut world = World::new(&[(ALICE, "Alice")]);
+    world.command(ALICE, "playto replace_goals");
+    world.command(ALICE, "goal items 25");
+    assert!(world.tile_text(Tile::GoalValue).contains("bingo.game.item_count\""));
+    world.click(ALICE, true, Tile::GoalMore);
+    assert_eq!(world.session.rules().goal, Goal::Items(26));
+    // Items to lines keeps at most 11, lines to items keeps the number (`registerCardGoal`).
+    world.click(ALICE, true, Tile::GoalKind);
+    assert_eq!(world.session.rules().goal, Goal::Lines(11));
+    world.click(ALICE, true, Tile::GoalKind);
+    assert_eq!(world.session.rules().goal, Goal::Items(11));
+    world.command(ALICE, "goal lines 99");
+    world.click(ALICE, true, Tile::GoalMore);
+    world.click(ALICE, true, Tile::GoalMore);
+    assert_eq!(world.session.rules().goal, Goal::Lines(100));
 }
