@@ -50,6 +50,17 @@ pub trait ServerHost {
     fn effect_duration(&self, _player: u128, _effect: &str) -> Option<Option<i32>> {
         None
     }
+    /// How many items a player holds (armour and off hand too) in stacks with the custom-data tag `tag`. `None` when
+    /// the host cannot read it (the default).
+    fn tagged_item_count(&self, _player: u128, _tag: &str) -> Option<u32> {
+        None
+    }
+    /// Whether a player wears nothing on the chest. `None` when the host cannot read it (the default).
+    fn chest_is_empty(&self, _player: u128) -> Option<bool> {
+        None
+    }
+    /// Takes away every stack of a player with the custom-data tag `tag`. The default does nothing.
+    fn remove_tagged(&mut self, _player: u128, _tag: &str) {}
     /// Shows or updates a boss bar for one player. `progress` is 0.0 to 1.0. `visible` false removes it.
     fn boss_bar(&mut self, _player: u128, _id: &str, _title: &str, _progress: f32, _visible: bool) {}
     /// A title and a subtitle in the middle of one player's screen (`/title`), with the default times. The default does

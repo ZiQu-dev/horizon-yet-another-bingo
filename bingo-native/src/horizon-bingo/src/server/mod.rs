@@ -19,6 +19,7 @@ pub mod store;
 pub mod hidden_consume;
 pub mod multicard;
 pub mod difficulty;
+pub mod elytra;
 pub mod stats;
 pub mod objectives;
 pub mod objective_names;

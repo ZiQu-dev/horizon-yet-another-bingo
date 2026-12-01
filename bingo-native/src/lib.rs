@@ -9,7 +9,7 @@ use horizon_bingo::state::SoundKey;
 use mod_api::{
     ClientHost, ClientPacketEvent, ClientPlayerLoggingInEvent, ClientPlayerLoggingOutEvent, ClientTickPostEvent,
     CommandArgumentValue, CommandInvocation, CommandSource, ConfigPath, DrawContext, Flow, GuiLayerPostEvent,
-    GuiLayerPreEvent, Hooks, IPayloadContext, IPayloadHandler, KeyRegistration, MenuClickedEvent, MenuClosedEvent,
+    GuiLayerPreEvent, Hooks, ItemTossEvent, LivingDropsEvent, IPayloadContext, IPayloadHandler, KeyRegistration, MenuClickedEvent, MenuClosedEvent,
     PayloadBytes, PayloadHandleError, PayloadId, PlayerInventoryChangedEvent, PlayerLoggedInEvent, PlayerLoggedOutEvent,
     RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent,
@@ -879,6 +879,21 @@ impl Hooks for Mod {
 
     fn player_inventory_changed(&self, host: &mut dyn ServerHost, event: &mut PlayerInventoryChangedEvent<'_>) {
         server::player_inventory_changed(host, event.player, event.stacks);
+    }
+
+    /// The elytra gear vanishes when thrown and when its wearer dies; the session gives it again (`ElytraService`).
+    fn item_toss(&self, host: &mut dyn ServerHost, event: &mut ItemTossEvent) -> Flow {
+        match event.item.stack(host) {
+            Some(stack) if server::vanishes(&stack) => Flow::Cancel,
+            _ => Flow::Continue,
+        }
+    }
+
+    fn living_drops(&self, _host: &mut dyn ServerHost, event: &mut LivingDropsEvent<'_>) -> Flow {
+        if event.player.is_some() {
+            event.drops.retain(|drop| !server::vanishes(&drop.stack));
+        }
+        Flow::Continue
     }
 
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {

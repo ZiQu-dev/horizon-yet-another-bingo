@@ -399,7 +399,6 @@ fn toggles_set_before_start_reach_the_server_commands_and_the_players_at_countdo
     for expected in [
         "gamerule pvp false",
         "gamerule keep_inventory true",
-        "give Alice elytra",
         "effect give Alice night_vision infinite 0 true",
     ] {
         assert!(commands.iter().any(|c| c == expected), "{expected} missing from {commands:?}");

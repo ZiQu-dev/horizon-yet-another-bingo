@@ -8,6 +8,7 @@ use horizon_bingo::server::commands::{Command, chat_shortcut, parse, requires_op
 use horizon_bingo::server::difficulty;
 use horizon_bingo::server::game::GameOptions;
 use horizon_bingo::server::host::ServerHost;
+use horizon_bingo::server::elytra;
 use horizon_bingo::server::lobby_scene;
 use horizon_bingo::server::items::{ItemIds, NO_ICONS_NOTE, missing_names_warning};
 use horizon_bingo::server::map_render::{DirtyRect, FileIcons, IconSource, Overlays};
@@ -113,6 +114,8 @@ const USAGES: [(&str, &str); 53] = [
     ("ready", "ready"),
     ("spectator", "spectator"),
 ];
+/// `Inventory`'s number of the chest armour slot.
+const CHEST_SLOT: u32 = 38;
 /// The most console commands queued for the next server tick; more are dropped and logged.
 const COMMAND_QUEUE_MAX: usize = 256;
 
@@ -347,11 +350,32 @@ impl ServerHost for ServerAdapter<'_> {
     }
 
     fn effect_duration(&self, player: u128, effect: &str) -> Option<Option<i32>> {
-        let living = self.host.player(player)?.entity().living();
+        let entity = self.host.player(player)?.entity();
+        let living = self.host.living(entity)?;
         let key = self.host.effect_key(effect)?;
         // `living_effects` is `None` only for a handle that cannot be read, so a missing effect stays apart from that.
         let effects = living.effects(&*self.host)?;
         Some(effects.iter().find(|active| active.id == key).map(|active| active.duration))
+    }
+
+    fn tagged_item_count(&self, player: u128, tag: &str) -> Option<u32> {
+        let slots = self.host.player(player)?.inventory_slots(&*self.host)?;
+        Some(slots.iter().filter(|(_, stack)| carries_tag(stack, tag)).map(|(_, stack)| stack.count()).sum())
+    }
+
+    fn chest_is_empty(&self, player: u128) -> Option<bool> {
+        let slots = self.host.player(player)?.inventory_slots(&*self.host)?;
+        Some(!slots.iter().any(|(slot, _)| *slot == CHEST_SLOT))
+    }
+
+    fn remove_tagged(&mut self, player: u128, tag: &str) {
+        let Some(handle) = self.host.player(player) else { return };
+        let Some(slots) = handle.inventory_slots(&*self.host) else { return };
+        for (slot, _) in slots.iter().filter(|(_, stack)| carries_tag(stack, tag)) {
+            if handle.set_inventory_slot(&mut *self.host, *slot, None).is_err() {
+                log(&format!("bingo: slot {slot} of {player:032x} not emptied"));
+            }
+        }
     }
 
     fn set_game_rule(&mut self, rule: &str, value: bool) {
@@ -812,6 +836,11 @@ pub fn levels_reset(host: &mut dyn mod_api::ServerHost) {
 }
 
 /// Whether a stack carries custom data with the key `tag` (the mod's own item tags, such as the tutorial book's).
+/// Whether a thrown or death-dropped stack is the elytra feature's gear, which vanishes: it is given again.
+pub fn vanishes(stack: &ItemStack) -> bool {
+    carries_tag(stack, elytra::GEAR_TAG)
+}
+
 fn carries_tag(stack: &ItemStack, tag: &str) -> bool {
     let Some(components) = stack.components() else {
         return false;
@@ -1093,7 +1122,8 @@ pub fn player_inventory_changed(
     guarded("inventory changed", || {
         let names = item_key_names(&*host);
         let mut held: HashMap<String, u32> = HashMap::new();
-        for stack in stacks.iter().flatten() {
+        // A given elytra and its rockets count for no square (`bingo_ignore`).
+        for stack in stacks.iter().flatten().filter(|stack| !carries_tag(stack, elytra::IGNORE_TAG)) {
             let Some(name) = names.get(&stack.item()) else {
                 continue;
             };

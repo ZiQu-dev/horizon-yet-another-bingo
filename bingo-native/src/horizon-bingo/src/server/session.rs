@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use super::card_gen::{self, generate_card, load_pool, replace_squares, Pool, Rng};
 use super::commands::{self, Command, VoteChoice};
 use super::difficulty;
+use super::elytra;
 use super::game::{Event, Game, GameOptions, GameSnapshot};
 use super::hidden_consume::{self, CardMode, HeldStack, Sight, TileView};
 use super::infobook;
@@ -24,7 +25,7 @@ use super::multicard::{
     compare_teams, leading_team, StalemateBehavior, TeamRound, WinCondition,
 };
 use super::objectives::{self, Runtime};
-use super::options::{Toggle, EndWhen, Goal, Mode, Options};
+use super::options::{EndWhen, Goal, Mode, Options, Toggle};
 use super::prefs::{self, Setting};
 use super::reroll_spam::{self, Effect, RerollSpam};
 use super::ready::{encode_update_v2, postgame_packet, vote_for_id, ReadyOptions, ReadyTimer};
@@ -1086,6 +1087,7 @@ impl Session {
         self.tick_world(host);
         self.tick_game(host);
         self.tick_night_vision(host);
+        self.tick_elytra(host);
     }
 
     /// The engine's `levels_reset` hook: the vanilla worlds are new, so the players go into the new overworld and the
@@ -1209,6 +1211,18 @@ impl Session {
                     host.command(&format!("effect clear {} night_vision", player.name));
                 }
                 self.night_vision.remove(&player.uuid);
+            }
+        }
+    }
+
+    /// The elytra feature (`PlayerController`'s tick): while the round plays, each team player is given what they miss.
+    fn tick_elytra(&mut self, host: &mut dyn ServerHost) {
+        if !self.rules.elytra || self.game.status() != GameStatus::Playing || self.ticks % elytra::CHECK_TICKS != 0 {
+            return;
+        }
+        for player in host.players() {
+            if self.teams.team_of(player.uuid).is_some() {
+                elytra::give(host, &player);
             }
         }
     }
@@ -1529,7 +1543,11 @@ impl Session {
     /// The pool the cards are drawn from: the tiers without the kit's items, which the original keeps off the cards
     /// (`excludeSpawnKitItemsFromCards`). With no kit it is the built-in pool.
     fn card_pool(&self) -> Pool {
-        let pool = kit::pool_without(&self.pool, &self.rules.kit.names());
+        let mut excluded = self.rules.kit.names();
+        if self.rules.elytra {
+            excluded.extend(elytra::EXCLUDED.map(str::to_string));
+        }
+        let pool = kit::pool_without(&self.pool, &excluded);
         // `objectives` adds the advanced squares of the original's tier lists; off, the pool is the plain one.
         if self.rules.objectives {
             objectives::with_objectives(&pool)
@@ -1824,9 +1842,6 @@ impl Session {
         for player in &players {
             if self.teams.team_of(player.uuid).is_some() {
                 host.command(&format!("gamemode survival {}", player.name));
-                if self.rules.elytra {
-                    host.command(&format!("give {} elytra", player.name));
-                }
                 for command in self.rules.kit.give_commands(&player.name) {
                     host.command(&command);
                 }
@@ -2848,6 +2863,12 @@ impl Session {
         }
         if before.keep_inventory != self.rules.keep_inventory {
             host.set_game_rule("keep_inventory", self.rules.keep_inventory);
+        }
+        // Turned off in play, the gear goes at once (`toggleElytra`).
+        if before.elytra && !self.rules.elytra {
+            for player in host.players() {
+                host.remove_tagged(player.uuid, elytra::GEAR_TAG);
+            }
         }
         if before.end_when != self.rules.end_when || before.stalemate != self.rules.stalemate {
             self.check_goals(host);
