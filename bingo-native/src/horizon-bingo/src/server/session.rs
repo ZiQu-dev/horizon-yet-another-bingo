@@ -662,16 +662,24 @@ impl Session {
         }
     }
 
-    /// A player leaves. Their ready flag goes. Before play they also leave their team; during play the team stays, so
-    /// a player who comes back is on it again.
+    /// A player leaves. Their ready flag goes. Their team stays in every phase, as the original's (`TeamController`
+    /// only looks at online players), so a player who comes back is on it again. After the game, the vote may now be
+    /// complete without them.
     pub fn on_leave(&mut self, host: &mut dyn ServerHost, player: u128) {
         self.hud.remove(&player);
         self.joined_at.remove(&player);
         self.lobby_wanted.remove(&player);
         self.ready.remove(player);
-        if self.game.status() == GameStatus::Pregame {
-            self.teams.leave(player);
-            self.send_ready_updates(host);
+        self.save_playing(host);
+        match self.game.status() {
+            GameStatus::Pregame => self.send_ready_updates(host),
+            // A server that stops tells of its players while they are still listed: nothing is decided then.
+            GameStatus::Postgame if !host.players().iter().any(|online| online.uuid == player) => {
+                if !self.votes.is_empty() && self.settle_vote(host).is_none() {
+                    self.send_vote_updates(host);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1899,6 +1907,11 @@ impl Session {
             teams.shuffle(&active, self.rules.team_count, &mut rng)?;
         }
         let mut unassigned = teams.unassigned(&active);
+        // The only player online, on no team, plays alone (`GameService.start`, `shuffleTeams(1)`, which drops the teams
+        // of the players who are away).
+        if players.len() == 1 && unassigned.len() == 1 {
+            teams.clear();
+        }
         if teams.teams().is_empty() && unassigned.len() == 1 {
             teams.join(unassigned[0], "bingo_red")?;
             unassigned.clear();
@@ -3100,12 +3113,21 @@ impl Session {
         if !self.vote_order.contains(&choice) {
             self.vote_order.push(choice);
         }
-        let voters: Vec<u128> = host
-            .players()
-            .iter()
-            .map(|p| p.uuid)
-            .filter(|&uuid| !self.teams.is_spectator(uuid))
-            .collect();
+        if let Some(answer) = self.settle_vote(host) {
+            return answer;
+        }
+        let voters = self.voters(host);
+        format!("Vote recorded ({} of {} votes).", self.votes.len().min(voters.len()), voters.len())
+    }
+
+    /// The online players whose votes decide.
+    fn voters(&self, host: &dyn ServerHost) -> Vec<u128> {
+        host.players().iter().map(|p| p.uuid).filter(|&uuid| !self.teams.is_spectator(uuid)).collect()
+    }
+
+    /// Carries the vote out once every voter has voted, and answers the last voter. `None` while one is missing.
+    fn settle_vote(&mut self, host: &mut dyn ServerHost) -> Option<String> {
+        let voters = self.voters(host);
         if !voters.is_empty() && voters.iter().all(|uuid| self.votes.contains_key(uuid)) {
             let count = |wanted: VoteChoice| voters.iter().filter(|uuid| self.votes.get(uuid) == Some(&wanted)).count();
             // The option with the most votes; a tie goes to the option voted for first (the original's `leadingVote` is
@@ -3123,19 +3145,19 @@ impl Session {
                 // The original's NEXT_ROUND: reset the round, then start it at once, ignoring the warnings.
                 let events = self.game.reset();
                 self.dispatch(host, events);
-                return match self.start_game(host, true) {
+                return Some(match self.start_game(host, true) {
                     Ok(()) => self.say(texts::vote_starts_next_round()),
                     Err(error) => error,
-                };
+                });
             }
             if winner == VoteChoice::KeepPlaying {
-                return self.resume(host);
+                return Some(self.resume(host));
             }
             let events = self.game.reset();
             self.dispatch(host, events);
-            return "The vote is over: back to the lobby.".to_string();
+            return Some("The vote is over: back to the lobby.".to_string());
         }
-        format!("Vote recorded ({} of {} votes).", self.votes.len().min(voters.len()), voters.len())
+        None
     }
 
     /// `/bingo resume`: Postgame back to Playing. A condition that would end the game again at once is turned off.

@@ -351,7 +351,6 @@ fn a_player_who_leaves_frozen_and_returns_during_play_is_free_in_survival_with_t
 }
 
 #[test]
-#[ignore = "needs the team kept over a pregame leave"]
 fn the_players_who_missed_the_start_are_remembered_over_a_restart() {
     let (mut session, mut host) = lobby(0);
     run(&mut session, &mut host, Some(ALICE), "elytra on");
@@ -428,4 +427,35 @@ fn after_the_game_players_watch_with_the_hud_or_are_creative_and_a_rejoin_sees_c
     run(&mut session, &mut host, None, "resume");
     assert!(has(&host.commands, "gamemode survival Alice"), "{:?}", host.commands);
     assert!(has(&host.commands, "gamemode survival Bob"), "{:?}", host.commands);
+}
+
+#[test]
+fn a_player_alone_starts_although_a_player_who_left_still_has_a_team() {
+    let (mut session, mut host) = lobby(0);
+    leave(&mut session, &mut host, BOB);
+    leave(&mut session, &mut host, ALICE);
+    join(&mut session, &mut host, CAROL);
+    assert_eq!(run(&mut session, &mut host, Some(CAROL), "start"), "Starting the game...");
+    let status = run(&mut session, &mut host, None, "status");
+    assert!(status.contains("Red: 1 players") && !status.contains("Blue"), "{status}");
+}
+
+#[test]
+fn the_vote_ends_when_the_only_player_who_had_not_voted_leaves() {
+    let (mut session, mut host) = won_game();
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote lobby"), "Vote recorded (1 of 2 votes).");
+    leave(&mut session, &mut host, BOB);
+    assert!(session.is_pregame());
+}
+
+#[test]
+fn a_server_stopping_after_the_game_does_not_carry_out_the_vote() {
+    let (mut session, mut host) = won_game();
+    run(&mut session, &mut host, Some(ALICE), "vote lobby");
+    session.on_server_stopping(&mut host);
+    // The stop tells of each player while all are still listed.
+    session.on_leave(&mut host, BOB);
+    session.on_leave(&mut host, ALICE);
+    assert!(session.is_postgame());
+    assert_eq!(saved(&host)["phase"], "Postgame");
 }

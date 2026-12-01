@@ -390,7 +390,7 @@ fn both_ready_players_start_the_game_on_the_second_tick() {
 }
 
 #[test]
-fn a_player_who_leaves_before_play_loses_their_ready_flag_and_their_team() {
+fn a_player_who_leaves_before_play_loses_their_ready_flag_and_keeps_their_team() {
     let mut host = FakeHost::default();
     let mut session = Session::new(options(7, 3, None));
     lobby(&mut host, &mut session, &[(ALICE, "Alice"), (BOB, "Bob")], &[(ALICE, "red"), (BOB, "red")]);
@@ -404,10 +404,8 @@ fn a_player_who_leaves_before_play_loses_their_ready_flag_and_their_team() {
     let back = host.take();
     assert!(!ready_of(&only(&back, ALICE, "ready_timer_update_v2")).is_ready, "Alice came back without being ready");
 
-    // Alice left her team in the lobby, so one player is on no team and the start is refused.
-    let refused = run(&mut session, &mut host, Some(BOB), "start");
-    assert!(refused.starts_with("1 player(s) are not on a team"), "{refused}");
-    assert!(run(&mut session, &mut host, None, "status").contains("Pregame"));
+    // The original keeps a team over a disconnect (`TeamController` only edits the teams of online players).
+    assert!(run(&mut session, &mut host, None, "status").contains("Red: 2 players"));
 }
 
 #[test]
