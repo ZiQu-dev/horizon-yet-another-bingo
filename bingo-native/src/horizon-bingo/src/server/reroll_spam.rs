@@ -59,7 +59,7 @@ impl RerollSpam {
 
 /// The console command that plays the primed TNT to the player called `name`, at its volume and pitch.
 pub fn sound_command(name: &str, volume: f32, pitch: f32) -> String {
-    format!("playsound {SOUND_TNT_PRIMED} blocks {name} {volume:.3} {pitch:.3}")
+    format!("execute at {name} run playsound {SOUND_TNT_PRIMED} block {name} ~ ~ ~ {volume:.3} {pitch:.3}")
 }
 
 /// The commands that summon one spam's TNT around the player called `name`: each `SPAM_TNT` one at a random place (x and z
