@@ -207,6 +207,9 @@ pub struct Session {
     /// runs the card HUD (the original's `CardViewService.supportsCardHud`). Not read from the saved settings, which
     /// keep the players of earlier sessions. Cleared when the player leaves.
     hud: HashSet<u128>,
+    /// What each player's card HUD was last sent before play (the bytes of its packets), by player, so the lobby's
+    /// cards go out only when they change.
+    lobby_cards: HashMap<u128, Vec<u8>>,
     /// The tick each player joined at, for the lobby book's wait for the client's answer (see `give_lobby_books`).
     joined_at: HashMap<u128, u64>,
     /// Players the night vision controller has given the effect and not taken it back from. Not saved: after a restart a
@@ -295,6 +298,7 @@ impl Session {
             flashes: Flashes::default(),
             books_given: HashSet::new(),
             hud: HashSet::new(),
+            lobby_cards: HashMap::new(),
             joined_at: HashMap::new(),
             night_vision: BTreeSet::new(),
             score_updated: BTreeMap::new(),
@@ -501,6 +505,7 @@ impl Session {
     /// a player who comes back is on it again.
     pub fn on_leave(&mut self, host: &mut dyn ServerHost, player: u128) {
         self.hud.remove(&player);
+        self.lobby_cards.remove(&player);
         self.joined_at.remove(&player);
         self.lobby_wanted.remove(&player);
         self.ready.remove(player);
@@ -1025,6 +1030,8 @@ impl Session {
                 // answers with them (`update_settings`), which is how the client learns them. Only `prefs` changes them.
                 // A player with none saved gets the defaults saved, as the original's `PlayerSettingsService` gives them.
                 self.hud.insert(player);
+                // A client that registers again has no cards yet.
+                self.lobby_cards.remove(&player);
                 if !self.settings.contains_key(&player) {
                     self.settings.insert(player, PlayerSettings::default());
                     host.write_file(SETTINGS_FILE, &store::settings_to_json(&self.settings));
@@ -1165,6 +1172,7 @@ impl Session {
             if !self.starting() {
                 self.tick_lobby(host);
             }
+            self.tick_lobby_cards(host);
             self.tick_maps(host);
             return;
         }
@@ -1184,7 +1192,81 @@ impl Session {
             // The flash is over: the tiles go out again without it (`updateCard` sees them change).
             self.send_tiles_after_find(host, "");
         }
+        if self.game.status() == GameStatus::Starting {
+            self.tick_lobby_cards(host);
+        }
         self.tick_maps(host);
+    }
+
+    /// The card HUD before play (`BingoMapController` and `CardViewService.sendUpdatePackets`): a team player sees their
+    /// team's card, a player on no team the preview card, both as the round will start them; with the preview card
+    /// option off, nobody sees a card. Checked every 10 ticks and sent only when it changes (after a reset this also
+    /// clears the last game's cards).
+    fn tick_lobby_cards(&mut self, host: &mut dyn ServerHost) {
+        if self.ticks % 10 != 0 {
+            return;
+        }
+        let online = host.players();
+        let viewers: Vec<u128> = online.iter().map(|player| player.uuid).filter(|&uuid| self.has_card_hud(uuid)).collect();
+        if viewers.is_empty() {
+            return;
+        }
+        let card = self.rules.preview_card.then(|| generate_card(self.seed, &self.card_pool(), self.rules.tier_counts));
+        for uuid in viewers {
+            let packets = self.lobby_card_packets(&*host, &online, uuid, card.as_ref());
+            let bytes: Vec<u8> = packets.iter().flat_map(|(_, payload)| payload.iter().copied()).collect();
+            if self.lobby_cards.get(&uuid) == Some(&bytes) {
+                continue;
+            }
+            self.lobby_cards.insert(uuid, bytes);
+            for packet in packets {
+                send(host, uuid, packet);
+            }
+        }
+    }
+
+    /// The `display_cards` and tiles of the one card a player sees before play (`card` is `None` with no preview card).
+    fn lobby_card_packets(
+        &self,
+        host: &dyn ServerHost,
+        online: &[Player],
+        player: u128,
+        card: Option<&Card>,
+    ) -> Vec<(&'static str, Vec<u8>)> {
+        let Some(card) = card else { return vec![display_packet(Vec::new())] };
+        let team = self.teams.team_of(player);
+        let preset = team.and_then(teams::preset);
+        let key = team.map(str::to_string);
+        let display = CardDisplay {
+            team_color: preset.map(|preset| preset.color.to_string()),
+            team_name: Some(preset.map_or_else(preview_title, |preset| card_title(preset.name))),
+            players: online
+                .iter()
+                .filter(|candidate| team.is_some() && self.teams.team_of(candidate.uuid) == team)
+                .map(|candidate| PlayerProfile { uuid: candidate.uuid, name: candidate.name.clone() })
+                .collect(),
+        };
+        let mut packets = vec![display_packet(vec![(key.clone(), display)])];
+        // Nobody has seen anything yet: with hidden items every square is hidden.
+        let views = hidden_consume::tile_views(card, self.rules.hidden_consume, false, None, false);
+        let item_id = |item: &str| host.item_numeric_id(item);
+        let viewer = team.unwrap_or_default();
+        let tiles = match objectives::card_squares(card) {
+            Some(squares) => objectives::card_from_objectives(viewer, &squares, &[], &item_id, &objectives::Tags::new(), false).ok(),
+            None => Some(wire::card_tiles_seen(viewer, card, &[], &views, &item_id, false)),
+        };
+        if let Some((path, payload)) = tiles {
+            if let Ok(mut packet) = decode(&payload, CardTilesPacket::read) {
+                packet.team_key = key;
+                for (square, tile) in &mut packet.tiles {
+                    if let Some(view) = views.get(*square as usize).filter(|view| view.hidden) {
+                        *tile = hidden_tile(view.tier);
+                    }
+                }
+                packets.push((path, encode(|w| packet.write(w).expect("update_card_tiles: a tile fails to write"))));
+            }
+        }
+        packets
     }
 
     /// The night vision effect (`NightVisionController`), checked on every tick for each online player. A player who should
@@ -2254,7 +2336,7 @@ impl Session {
         for (square, tile) in tiles {
             let square = *square as usize;
             if views.get(square).is_some_and(|view| view.hidden) {
-                *tile = CardTile { is_hidden: true, item_tier: views[square].tier, ..crate::state::empty_tile() };
+                *tile = hidden_tile(views[square].tier);
             }
             let free = card.squares.get(square).is_some_and(|objective| objective.item == FREE_SPACE);
             let achieved = own.is_some_and(|progress| progress.found.contains(&square));
@@ -3555,4 +3637,18 @@ fn card_title(team: &str) -> Text {
 fn display_packet(display: Vec<(Option<String>, CardDisplay)>) -> (&'static str, Vec<u8>) {
     let packet = CardDisplayPacket { display };
     ("display_cards", encode(|w| packet.write(w).expect("display_cards: a text component fails to write")))
+}
+
+/// A hidden square (`CardTile` with `isHidden`): no id, picture, action, name or lore; its tier only when the view
+/// gives one.
+fn hidden_tile(tier: Option<TierLabel>) -> CardTile {
+    CardTile { is_hidden: true, item_tier: tier, ..crate::state::empty_tile() }
+}
+
+/// `bingo.card.preview_card`.
+fn preview_title() -> Text {
+    Text(Nbt::compound(vec![
+        ("translate", Nbt::string("bingo.card.preview_card")),
+        ("fallback", Nbt::string("Preview Card")),
+    ]))
 }

@@ -347,3 +347,47 @@ fn without_a_time_limit_the_time_counts_up_and_the_bar_says_there_is_none() {
     assert_eq!(title, "Time Remaining: (No Time Limit) or 1 line");
     assert_eq!(progress, 0.0);
 }
+
+#[test]
+fn the_lobby_shows_the_team_card_or_the_preview_card_and_follows_the_options() {
+    let mut world = World::lobby(&TWO, &[]);
+    world.ticks(10);
+    assert_eq!(world.shown(ALICE), [Some("bingo_red".to_string())]);
+    assert_eq!(world.title(ALICE, "bingo_red"), "Red Team");
+    assert_eq!(world.shown(CAROL), [None], "a player on no team sees the preview card");
+    let preview = &world.clients[&CAROL].state.cards[&None];
+    assert_eq!(flatten(preview.display.team_name.as_ref().unwrap(), &|_| None), "Preview Card");
+    let seen: Vec<_> = preview.tiles.iter().map(|tile| tile.id.clone()).collect();
+    assert_eq!(seen.len(), 25);
+
+    // Nothing is sent again while nothing changes.
+    world.session.tick(&mut world.host);
+    for _ in 0..20 {
+        world.session.tick(&mut world.host);
+    }
+    assert!(!world.host.sent.iter().any(|(_, path, _)| path == "display_cards" || path == "update_card_tiles"));
+    world.deliver();
+
+    // `onChangeOptions`: hidden items hides the lobby's card.
+    world.session.command(&mut world.host, Some(ALICE), "mode hidden_items on");
+    world.ticks(10);
+    assert!(world.card(ALICE, "bingo_red").tiles.iter().all(|tile| tile.is_hidden));
+
+    // The round starts with the very card the lobby showed.
+    world.session.command(&mut world.host, Some(ALICE), "mode hidden_items off");
+    world.ticks(10);
+    let lobby = world.items(ALICE, "bingo_red");
+    assert_eq!(lobby.iter().cloned().map(Some).collect::<Vec<_>>(), seen);
+    world.session.command(&mut world.host, Some(ALICE), "start ignore_warnings");
+    world.ticks(1);
+    assert_eq!(world.items(ALICE, "bingo_red"), lobby);
+}
+
+#[test]
+fn after_a_reset_the_old_games_cards_leave_the_hud() {
+    let mut world = World::playing(&TWO, &[]);
+    assert_eq!(world.shown(CAROL).len(), 2);
+    world.session.command(&mut world.host, None, "reset");
+    world.ticks(10);
+    assert_eq!(world.shown(CAROL), [None], "only the new preview card");
+}
