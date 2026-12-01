@@ -10,6 +10,7 @@ use horizon_bingo::server::game::GameOptions;
 use horizon_bingo::server::host::ServerHost;
 use horizon_bingo::server::ready::ReadyOptions;
 use horizon_bingo::server::session::{Session, SessionOptions};
+use horizon_bingo::server::sidebar::english_lines;
 use horizon_bingo::server::types::Player;
 use horizon_bingo::state::{ClientCard, TeamKey};
 use horizon_bingo::text_plain::flatten;
@@ -414,4 +415,64 @@ fn objective_squares_are_hidden_and_locked_like_items() {
     let card = world.card(ALICE, "bingo_red");
     assert_eq!(card.tiles.len(), 25);
     assert!(card.tiles.iter().all(|tile| tile.is_hidden && tile.id.is_none() && tile.name.is_none() && tile.image.item.is_none()));
+}
+
+/// The sidebar's English lines as the session would show them now.
+fn sidebar(world: &World) -> Vec<String> {
+    english_lines(&world.session.sidebar_rows(&world.host.online).expect("the sidebar is on"))
+}
+
+/// `formatGameModeIcons` and `formatFeaturesIcons`, for every combination the lobby's commands can set.
+#[test]
+fn the_sidebars_mode_and_features_lines_for_every_combination() {
+    for (mode, mode_icon) in [("standard", ""), ("lockout", "\u{1F512}"), ("inventory", "\u{1F392}")] {
+        for bits in 0..8u8 {
+            let (hidden, consume, replace) = (bits & 1 != 0, bits & 2 != 0, bits & 4 != 0);
+            // `OptionsService`: consume items and inventory mode turn each other off.
+            if consume && mode == "inventory" {
+                continue;
+            }
+            let on = |value: bool| if value { "on" } else { "off" };
+            let commands = [
+                format!("mode {mode}"),
+                format!("mode hidden_items {}", on(hidden)),
+                format!("mode consume_items {}", on(consume)),
+                format!("playto {}", if replace { "replace_goals" } else { "1" }),
+            ];
+            let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
+            let mut icons = vec![mode_icon];
+            icons.extend(hidden.then_some("\u{2753}"));
+            icons.extend(consume.then_some("\u{2B1A}"));
+            icons.extend(replace.then_some("\u{2612}"));
+            icons.retain(|icon| !icon.is_empty());
+            let expected = if icons.is_empty() { "Standard".to_string() } else { icons.join(" ") };
+            for world in [World::lobby(&TWO, &commands), World::playing(&TWO, &commands)] {
+                assert_eq!(sidebar(&world)[0], format!("Mode: {expected}"), "{commands:?}");
+            }
+        }
+    }
+    let names = ["elytra", "nightvision", "keepinventory", "pvp"];
+    let icons = ["\u{1F987}", "\u{1F441}", "\u{1F392}", "\u{1F5E1}"];
+    for bits in 0..16u8 {
+        let commands: Vec<String> =
+            names.iter().enumerate().map(|(i, name)| format!("{name} {}", if bits & (1 << i) != 0 { "on" } else { "off" })).collect();
+        let commands: Vec<&str> = commands.iter().map(String::as_str).collect();
+        let shown: Vec<&str> = (0..4).filter(|i| bits & (1 << i) != 0).map(|i| icons[i]).collect();
+        let expected = if shown.is_empty() { "None".to_string() } else { shown.join(" ") };
+        assert_eq!(sidebar(&World::lobby(&TWO, &commands))[1], format!("Features: {expected}"), "{commands:?}");
+    }
+}
+
+#[test]
+fn the_sidebars_time_line_with_and_without_a_limit() {
+    let mut limited = World::lobby(&TWO, &["timelimit 30"]);
+    assert_eq!(sidebar(&limited)[3], "Time left: 30m 00s");
+    limited.session.command(&mut limited.host, Some(ALICE), "start ignore_warnings");
+    limited.ticks(1);
+    limited.ticks(40);
+    // One tick past two seconds: 29 minutes 57.95 seconds are left, shown without the fraction.
+    assert_eq!(sidebar(&limited)[3], "Time left: 29m 57s");
+    let mut open = World::playing(&TWO, &[]);
+    open.ticks(60);
+    assert_eq!(sidebar(&open)[3], "Time: 00m 03s");
 }
