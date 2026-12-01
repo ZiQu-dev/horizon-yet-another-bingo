@@ -503,6 +503,16 @@ pub fn ready_not_on_team(spectate_command: &str) -> Line {
     )
 }
 
+/// `Join a team!`, the title to a player without a team when a start is refused.
+pub fn join_a_team() -> Line {
+    Line::new("bingo.command.start.join_a_team", "Join a team!", &[])
+}
+
+/// The subtitle under it, naming the join command.
+pub fn join_a_team_message(command: &str) -> Line {
+    Line::new("bingo.command.start.join_a_team_message", "Use the '%s' command or click on a team to join!", &[command])
+}
+
 /// `BINGO Start!`, the chat banner before the options of the game.
 pub fn start_banner() -> Line {
     Line::new("bingo.game.start", "BINGO Start!", &[])

@@ -15,6 +15,8 @@ fn every_line() -> Vec<Line> {
         texts::leading_team("Red", "3 items", true, false),
         texts::leading_team("Red", "3 items", true, true),
         texts::start_success(),
+        texts::join_a_team(),
+        texts::join_a_team_message("/join"),
         texts::end_success(),
         texts::reset_success(),
         texts::shuffle_success(),

@@ -42,7 +42,7 @@ const OP_LEVEL: u8 = 2;
 const SHORTCUTS: [&str; 3] = ["join", "ready", "spectator"];
 /// The usages the mod registers, each with a line that parses to what it runs. The operator level comes from
 /// `commands::requires_op`, so the rule lives in one place.
-const USAGES: [(&str, &str); 53] = [
+const USAGES: [(&str, &str); 54] = [
     ("bingo status", "status"),
     ("bingo book", "book"),
     ("bingo help", "help"),
@@ -52,6 +52,7 @@ const USAGES: [(&str, &str); 53] = [
     ("bingo ready cancel", "ready cancel"),
     ("bingo start", "start"),
     ("bingo start ignore_warnings", "start ignore_warnings"),
+    ("bingo start allow_spectators", "start allow_spectators"),
     ("bingo end", "end"),
     ("bingo reset", "reset"),
     ("bingo shuffleteams <teams:integer>", "shuffleteams 2"),
@@ -1278,14 +1279,17 @@ pub(crate) fn panel_state(players: usize, max_players: u32) -> lobby_scene::Pane
 /// A click on a slot of the menu's root page from the lobby panel (start, reroll, auto shuffle, the team count, shuffle,
 /// reset defaults): what a click on that slot does, with no menu open. A refused start opens the menu on its warnings
 /// page, which offers the start anyway.
-pub(crate) fn panel_slot(host: &mut dyn mod_api::ServerHost, uuid: u128, slot: usize, sound: Option<&str>) {
+pub(crate) fn panel_slot(host: &mut dyn mod_api::ServerHost, uuid: u128, slot: usize, sound: Option<&str>, sneaking: bool) {
     let (rules, pregame, operator) = menu_view(&*host, uuid);
     let view = View {
         rules: &rules,
         pregame,
         operator,
     };
-    let outcome = menu::click(&Page::Root, slot, &view);
+    let outcome = match menu::click(&Page::Root, slot, &view) {
+        Outcome::Run(line) => Outcome::Run(lobby_scene::sneaking_line(line, sneaking)),
+        other => other,
+    };
     run_panel_outcome(host, uuid, outcome, sound);
 }
 

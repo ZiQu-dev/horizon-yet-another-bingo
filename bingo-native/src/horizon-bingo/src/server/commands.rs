@@ -15,6 +15,9 @@ pub enum Command {
     Help,
     Status,
     Start { ignore_warnings: bool },
+    /// `start allow_spectators`: players on no team watch (the original's sneak click on START); every other warning
+    /// still stops the start.
+    StartSpectators,
     End,
     Reset,
     /// `defaults`: every round rule back to its default, before the game starts.
@@ -171,6 +174,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "start" => match args.as_slice() {
             [] => Ok(Command::Start { ignore_warnings: false }),
             [option] if option.eq_ignore_ascii_case("ignore_warnings") => Ok(Command::Start { ignore_warnings: true }),
+            [option] if option.eq_ignore_ascii_case("allow_spectators") => Ok(Command::StartSpectators),
             [option] => Err(format!("Unknown option '{option}' for start. Usage: start [ignore_warnings]")),
             _ => Err("Too many arguments for 'start'. Usage: start [ignore_warnings]".to_string()),
         },
@@ -269,6 +273,7 @@ pub fn chat_shortcut(message: &str) -> Option<Command> {
 pub fn requires_op(command: &Command) -> bool {
     match command {
         Command::Start { .. }
+        | Command::StartSpectators
         | Command::End
         | Command::Reset
         | Command::Defaults
