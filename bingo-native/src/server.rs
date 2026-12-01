@@ -636,6 +636,13 @@ impl WorldPort for ServerAdapter<'_> {
         teleport_all(&mut *self.host, OVERWORLD, pos, Some(rotation))
     }
 
+    fn teleport_to_overworld_spawn(&mut self, player: u128) -> bool {
+        let Some((pos, rotation)) = overworld_spawn(&*self.host) else {
+            return false;
+        };
+        teleport_one(&mut *self.host, player, OVERWORLD, pos, Some(rotation))
+    }
+
     fn online_players(&self) -> Vec<u128> {
         let host: &dyn mod_api::ServerHost = &*self.host;
         host.players().server_players().into_iter().map(|player| player.uuid()).collect()

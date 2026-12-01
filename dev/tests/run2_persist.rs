@@ -306,3 +306,126 @@ fn a_finished_team_keeps_its_finish_time_over_a_restart() {
     assert!(finished(&before) >= 1, "{before:?}");
     assert_eq!(finished(&after), finished(&before), "{after:?}");
 }
+
+/// The commands about `name` since the last clear.
+fn commands_for(host: &FakeHost, name: &str) -> Vec<String> {
+    host.commands.iter().filter(|line| line.split(' ').any(|word| word == name)).cloned().collect()
+}
+
+fn has(commands: &[String], line: &str) -> bool {
+    commands.iter().any(|found| found == line)
+}
+
+#[test]
+fn a_player_who_leaves_frozen_and_returns_during_play_is_free_in_survival_with_the_start_things() {
+    let (mut session, mut host) = lobby(3);
+    run(&mut session, &mut host, Some(ALICE), "elytra on");
+    run(&mut session, &mut host, Some(ALICE), "kit add diamond 4");
+    run(&mut session, &mut host, Some(ALICE), "start");
+    leave(&mut session, &mut host, BOB);
+    // 5 s of delay and 3 s of countdown.
+    ticks(&mut session, &mut host, 200);
+    assert!(run(&mut session, &mut host, None, "status").starts_with("Status: Playing."));
+
+    host.commands.clear();
+    join(&mut session, &mut host, BOB);
+    let bob = commands_for(&host, "Bob");
+    for line in [
+        "effect clear Bob minecraft:slowness",
+        "effect clear Bob minecraft:jump_boost",
+        "gamemode survival Bob",
+        "give Bob elytra",
+        "give Bob minecraft:diamond 4",
+    ] {
+        assert!(has(&bob, line), "{line} in {bob:?}");
+    }
+    assert!(!card_of(&host, BOB).is_empty(), "the card is sent again");
+
+    // Only once: a later rejoin keeps their things as they are.
+    leave(&mut session, &mut host, BOB);
+    host.commands.clear();
+    join(&mut session, &mut host, BOB);
+    let bob = commands_for(&host, "Bob");
+    assert!(has(&bob, "gamemode survival Bob"), "{bob:?}");
+    assert!(!bob.iter().any(|line| line.starts_with("give ") || line.starts_with("effect clear Bob minecraft:slow")), "{bob:?}");
+}
+
+#[test]
+#[ignore = "needs the team kept over a pregame leave"]
+fn the_players_who_missed_the_start_are_remembered_over_a_restart() {
+    let (mut session, mut host) = lobby(0);
+    run(&mut session, &mut host, Some(ALICE), "elytra on");
+    leave(&mut session, &mut host, BOB);
+    run(&mut session, &mut host, Some(ALICE), "start");
+    let (mut session, mut host) = restart(host);
+    join(&mut session, &mut host, ALICE);
+    host.commands.clear();
+    join(&mut session, &mut host, BOB);
+    assert!(has(&host.commands, "give Bob elytra"), "{:?}", host.commands);
+}
+
+#[test]
+fn a_player_who_returns_during_the_countdown_is_held_again_and_released_with_the_others() {
+    let (mut session, mut host) = lobby(3);
+    run(&mut session, &mut host, Some(ALICE), "start");
+    ticks(&mut session, &mut host, 40);
+    leave(&mut session, &mut host, BOB);
+    host.commands.clear();
+    join(&mut session, &mut host, BOB);
+    // 8 s of start, 2 s gone, and the second over that every hold has.
+    assert!(has(&host.commands, "gamemode adventure Bob"), "{:?}", host.commands);
+    assert!(has(&host.commands, "effect give Bob minecraft:slowness 7 255 true"), "{:?}", host.commands);
+
+    join(&mut session, &mut host, CAROL);
+    assert!(has(&host.commands, "gamemode spectator Carol"), "no team: watches. {:?}", host.commands);
+    host.commands.clear();
+    ticks(&mut session, &mut host, 160);
+    assert!(has(&host.commands, "effect clear Bob minecraft:slowness"), "{:?}", host.commands);
+    assert!(has(&host.commands, "gamemode survival Bob"), "{:?}", host.commands);
+}
+
+#[test]
+fn a_spectator_who_returns_during_play_is_a_spectator_again() {
+    let (mut session, mut host) = lobby(0);
+    join(&mut session, &mut host, CAROL);
+    run(&mut session, &mut host, Some(CAROL), "spectator");
+    run(&mut session, &mut host, Some(ALICE), "start");
+    leave(&mut session, &mut host, CAROL);
+    host.commands.clear();
+    join(&mut session, &mut host, CAROL);
+    assert!(has(&host.commands, "gamemode spectator Carol"), "{:?}", host.commands);
+}
+
+#[test]
+fn after_the_game_players_watch_with_the_hud_or_are_creative_and_a_rejoin_sees_card_and_end() {
+    let (mut session, mut host) = lobby(0);
+    run(&mut session, &mut host, Some(ALICE), "goal items 2");
+    session.on_packet(&mut host, ALICE, "update_settings", &horizon_bingo::buf::encode(|w| {
+        horizon_bingo::update_settings::PlayerSettings::default().write(w)
+    }));
+    run(&mut session, &mut host, Some(ALICE), "start");
+    let card = card_of(&host, ALICE);
+    host.commands.clear();
+    session.on_inventory(&mut host, ALICE, &held(&card[..2]));
+    assert!(has(&host.commands, "gamemode spectator Alice"), "{:?}", host.commands);
+    assert!(has(&host.commands, "gamemode creative Bob"), "{:?}", host.commands);
+
+    leave(&mut session, &mut host, ALICE);
+    host.sent.clear();
+    host.commands.clear();
+    join(&mut session, &mut host, ALICE);
+    assert!(has(&host.commands, "gamemode creative Alice"), "no word from the client yet: {:?}", host.commands);
+    for path in ["game_status", "update_card_tiles", "score_update", "game_over_v2", "ready_timer_update_v2"] {
+        assert!(!payloads(&host, ALICE, path).is_empty(), "{path} is sent again");
+    }
+    host.commands.clear();
+    session.on_packet(&mut host, ALICE, "update_settings", &horizon_bingo::buf::encode(|w| {
+        horizon_bingo::update_settings::PlayerSettings::default().write(w)
+    }));
+    assert!(has(&host.commands, "gamemode spectator Alice"), "{:?}", host.commands);
+
+    host.commands.clear();
+    run(&mut session, &mut host, None, "resume");
+    assert!(has(&host.commands, "gamemode survival Alice"), "{:?}", host.commands);
+    assert!(has(&host.commands, "gamemode survival Bob"), "{:?}", host.commands);
+}

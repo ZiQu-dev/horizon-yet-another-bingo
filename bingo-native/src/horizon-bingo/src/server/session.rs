@@ -186,8 +186,11 @@ pub struct Session {
     reply: Option<Line>,
     /// Whether the events being dispatched come from the start itself (see `countdown_titles`).
     countdown_first: bool,
-    /// The players are held still by the countdown's effects (`lobby_scene::freeze_commands`) and not yet released.
-    frozen: bool,
+    /// The players held still by the countdown's effects (`lobby_scene::freeze_commands`) and not yet released. One who
+    /// is offline when the others are released is released on their return.
+    frozen: BTreeSet<u128>,
+    /// The members of a team who were offline when the round began: they are given the start's things on their return.
+    missed_start: BTreeSet<u128>,
     /// Items each player found this round, for the history and `stats` (see `stats::Captures`).
     captures: Captures,
     /// Each card's objective state (`objectives::Runtime`), indexed like `cards`. Read by a card with objective squares.
@@ -286,7 +289,8 @@ impl Session {
             await_rejoin: false,
             reply: None,
             countdown_first: false,
-            frozen: false,
+            frozen: BTreeSet::new(),
+            missed_start: BTreeSet::new(),
             captures: Captures::default(),
             objective_runtime: Vec::new(),
             held: HashMap::new(),
@@ -409,6 +413,10 @@ impl Session {
         value["captures"] = self.captures.to_json();
         // The keys below are written only when they have something to say, so the text of the other rounds does not
         // change.
+        if !self.missed_start.is_empty() {
+            let missed: Vec<String> = self.missed_start.iter().map(|&player| store::uuid_hex(player)).collect();
+            value["missedStart"] = json!(missed);
+        }
         if let Some(seed) = self.world_seed {
             value["worldSeed"] = json!(seed);
         }
@@ -472,6 +480,11 @@ impl Session {
         self.boss_bars.clear();
         self.forfeit = false;
         self.empty_ticks = 0;
+        self.missed_start = saved_value
+            .as_ref()
+            .and_then(|value| value.get("missedStart")?.as_array())
+            .map(|list| list.iter().filter_map(|uuid| store::uuid_from(uuid.as_str()?)).collect())
+            .unwrap_or_default();
         self.world_seed = saved_value.as_ref().and_then(|value| value.get("worldSeed")?.as_u64());
         self.resume_saved = saved_value
             .as_ref()
@@ -571,6 +584,10 @@ impl Session {
         self.ensure_loaded(host);
         self.await_rejoin = false;
         self.joined_at.insert(player.uuid, self.ticks);
+        if self.game.status() != GameStatus::Starting {
+            // A player who left while the countdown held them still comes back free.
+            self.thaw_player(host, player);
+        }
         if self.game.status() == GameStatus::Pregame {
             // Before play the players wait in the lobby: a joiner goes there now, or as soon as the lobby is open.
             self.lobby_wanted.insert(player.uuid);
@@ -582,19 +599,66 @@ impl Session {
         match self.game.status() {
             GameStatus::Pregame => self.send_ready_updates(host),
             GameStatus::Playing => {
-                if self.teams.team_of(player.uuid).is_none() && !self.teams.is_spectator(player.uuid) {
+                if self.teams.team_of(player.uuid).is_none() {
                     // Joining a running game without a team: watch until `join <team>`.
                     self.teams.spectate(player.uuid);
                     host.command(&format!("gamemode spectator {}", player.name));
-                    self.save_playing(host);
+                } else {
+                    self.return_to_round(host, player);
                 }
+                self.save_playing(host);
                 self.send_round(host, player.uuid);
             }
             GameStatus::Postgame => {
+                host.command(&format!("gamemode {} {}", self.postgame_mode(player.uuid), player.name));
+                self.send_round(host, player.uuid);
                 self.send_game_over(host, player.uuid, true);
                 self.send_vote_updates(host);
             }
-            GameStatus::Starting => {}
+            GameStatus::Starting => {
+                if self.teams.team_of(player.uuid).is_some() {
+                    let waited = (self.game.snapshot().countdown_ticks / 20) as i32;
+                    self.freeze_player(host, player, self.game.start_span_secs() - waited + 1);
+                } else {
+                    host.command(&format!("gamemode spectator {}", player.name));
+                }
+            }
+        }
+    }
+
+    /// A team player comes back to a running game, in the mode of their team (`PlayerController.updateGameMode`): their
+    /// saved mode may be the countdown's, or the lobby's. One who left in the lobby goes to the overworld, and one who
+    /// was away when the round began gets the start's things and goes to a team mate.
+    fn return_to_round(&mut self, host: &mut dyn ServerHost, player: &Player) {
+        let Some(team) = self.teams.team_of(player.uuid) else { return };
+        host.command(&format!("gamemode survival {}", player.name));
+        if let Some(port) = host.world_port() {
+            if !port.vanilla_players().contains(&player.uuid) {
+                port.teleport_to_overworld_spawn(player.uuid);
+            }
+        }
+        if !self.missed_start.remove(&player.uuid) {
+            return;
+        }
+        if self.rules.elytra {
+            host.command(&format!("give {} elytra", player.name));
+        }
+        for command in self.rules.kit.give_commands(&player.name) {
+            host.command(&command);
+        }
+        let mates = self.teams.members(team);
+        let mate = host.players().into_iter().find(|other| other.uuid != player.uuid && mates.contains(&other.uuid));
+        if let Some(mate) = mate {
+            host.command(&format!("tp {} {}", player.name, mate.name));
+        }
+    }
+
+    /// The mode after the game: spectator with the card HUD, else creative.
+    fn postgame_mode(&self, player: u128) -> &'static str {
+        if self.has_card_hud(player) {
+            "spectator"
+        } else {
+            "creative"
         }
     }
 
@@ -1122,7 +1186,13 @@ impl Session {
                 // replace the saved settings: a client sends the defaults on join, and the saved ones win. The server
                 // answers with them (`update_settings`), which is how the client learns them. Only `prefs` changes them.
                 // A player with none saved gets the defaults saved, as the original's `PlayerSettingsService` gives them.
-                self.hud.insert(player);
+                let new_hud = self.hud.insert(player);
+                // The client answers a moment after it joins: after the game, one with the card HUD only watches.
+                if new_hud && self.game.status() == GameStatus::Postgame {
+                    if let Some(found) = host.players().into_iter().find(|found| found.uuid == player) {
+                        host.command(&format!("gamemode spectator {}", found.name));
+                    }
+                }
                 if !self.settings.contains_key(&player) {
                     self.settings.insert(player, PlayerSettings::default());
                     host.write_file(SETTINGS_FILE, &store::settings_to_json(&self.settings));
@@ -1914,6 +1984,13 @@ impl Session {
         self.forfeit = false;
         self.end_reason = None;
         let players = host.players();
+        self.missed_start = self
+            .teams
+            .teams()
+            .into_iter()
+            .flat_map(|key| self.teams.members(key))
+            .filter(|&member| !players.iter().any(|player| player.uuid == member))
+            .collect();
         for player in &players {
             if self.teams.team_of(player.uuid).is_some() {
                 host.command(&format!("gamemode survival {}", player.name));
@@ -2017,6 +2094,10 @@ impl Session {
                 Event::Reset => self.reset_round(host),
                 Event::Resumed => {
                     send_all(host, self.game_status());
+                    for player in host.players() {
+                        let mode = if self.teams.team_of(player.uuid).is_some() { "survival" } else { "spectator" };
+                        host.command(&format!("gamemode {mode} {}", player.name));
+                    }
                     host.broadcast_line(&texts::game_continues());
                 }
             }
@@ -2028,20 +2109,30 @@ impl Session {
     fn freeze_players(&mut self, host: &mut dyn ServerHost, seconds: i32) {
         for player in host.players() {
             if self.teams.team_of(player.uuid).is_some() {
-                for line in super::lobby_scene::freeze_commands(&player.name, seconds) {
-                    host.command(&line);
-                }
+                self.freeze_player(host, &player, seconds);
             }
         }
-        self.frozen = true;
+    }
+
+    fn freeze_player(&mut self, host: &mut dyn ServerHost, player: &Player, seconds: i32) {
+        for line in super::lobby_scene::freeze_commands(&player.name, seconds) {
+            host.command(&line);
+        }
+        self.frozen.insert(player.uuid);
     }
 
     /// Lets the players go when the countdown ends or the round is reset during it. Nothing happens if they were not held.
     fn thaw_players(&mut self, host: &mut dyn ServerHost) {
-        if !std::mem::take(&mut self.frozen) {
+        if self.frozen.is_empty() {
             return;
         }
         for player in host.players() {
+            self.thaw_player(host, &player);
+        }
+    }
+
+    fn thaw_player(&mut self, host: &mut dyn ServerHost, player: &Player) {
+        if self.frozen.remove(&player.uuid) {
             for line in super::lobby_scene::thaw_commands(&player.name) {
                 host.command(&line);
             }
@@ -2086,6 +2177,7 @@ impl Session {
         // The ended game is kept for a restart, as the original's saved Postgame.
         self.save_playing(host);
         for player in host.players() {
+            host.command(&format!("gamemode {} {}", self.postgame_mode(player.uuid), player.name));
             self.send_game_over(host, player.uuid, false);
         }
         self.send_vote_updates(host);
@@ -2189,6 +2281,7 @@ impl Session {
         self.reached.clear();
         self.votes.clear();
         self.vote_order.clear();
+        self.missed_start.clear();
         if let Some((end_when, win_condition)) = self.resume_saved.take() {
             self.rules.end_when = end_when;
             self.rules.win_condition = win_condition;
