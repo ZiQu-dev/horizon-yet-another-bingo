@@ -19,6 +19,8 @@ struct FakeHost {
     stats_reset: Vec<u128>,
     forgotten: Vec<u128>,
     operators: Vec<u128>,
+    ender_cleared: Vec<u128>,
+    sent: Vec<(u128, String, Vec<u8>)>,
     /// What each player carries of a tagged kind; `None` is a host that cannot read inventories.
     tagged: Option<std::collections::HashMap<(u128, String), u32>>,
     worn_chest: Vec<u128>,
@@ -29,7 +31,12 @@ struct FakeHost {
 }
 
 impl ServerHost for FakeHost {
-    fn send(&mut self, _player: u128, _path: &str, _payload: Vec<u8>) {}
+    fn send(&mut self, player: u128, path: &str, payload: Vec<u8>) {
+        self.sent.push((player, path.to_string(), payload));
+    }
+    fn clear_ender_chest(&mut self, player: u128) {
+        self.ender_cleared.push(player);
+    }
     fn tell(&mut self, _player: u128, _line: &str) {}
     fn broadcast(&mut self, _line: &str) {}
     fn players(&self) -> Vec<Player> {
@@ -480,4 +487,65 @@ fn a_player_may_leave_a_running_game_to_watch_it() {
     for line in ["team leave Bob", "clear Bob", "gamemode spectator Bob"] {
         assert!(host.has(line), "missing `{line}`: {:#?}", host.commands);
     }
+}
+
+#[test]
+fn after_a_game_players_are_creative_without_the_card_hud_and_survival_again_on_keep_playing() {
+    let (mut session, mut host) = started(options(), &[]);
+    host.take();
+    run(&mut session, &mut host, ALICE, "end");
+    assert!(host.has("gamemode creative Alice") && host.has("gamemode creative Bob"), "{:#?}", host.commands);
+    host.take();
+    run(&mut session, &mut host, ALICE, "resume");
+    assert!(host.has("gamemode survival Alice") && host.has("gamemode survival Bob"), "{:#?}", host.commands);
+    assert!(!host.commands.iter().any(|c| c.starts_with("clear ")), "keep playing keeps the inventory");
+}
+
+#[test]
+fn after_a_game_the_spectator_command_switches_between_spectator_and_creative() {
+    let mut host = FakeHost { lobby: Some(Lobby::default()), ..Default::default() };
+    let mut session = Session::new(options());
+    join(&mut session, &mut host, ALICE, "Alice");
+    run(&mut session, &mut host, ALICE, "join red");
+    run(&mut session, &mut host, ALICE, "start");
+    session.tick(&mut host);
+    session.levels_reset(&mut host);
+    session.tick(&mut host);
+    run(&mut session, &mut host, ALICE, "end");
+    host.take();
+    host.lobby.as_mut().unwrap().modes.insert(ALICE, Mode::Creative);
+    run(&mut session, &mut host, ALICE, "spectator");
+    assert_eq!(host.take(), ["gamemode spectator Alice"]);
+    host.lobby.as_mut().unwrap().modes.insert(ALICE, Mode::Spectator);
+    run(&mut session, &mut host, ALICE, "spectator");
+    assert_eq!(host.take(), ["gamemode creative Alice"]);
+}
+
+#[test]
+fn the_ender_chest_is_emptied_with_the_inventory() {
+    let (_, host) = started(options(), &[]);
+    assert!(host.ender_cleared.contains(&ALICE) && host.ender_cleared.contains(&BOB));
+}
+
+/// The client's own state, fed what the server sends: what Alice's HUD shows.
+#[test]
+fn back_in_the_lobby_the_last_rounds_card_leaves_the_hud() {
+    let (mut session, mut host) = started(options(), &[]);
+    let mut client = horizon_bingo::state::HudState::default();
+    let feed = |client: &mut horizon_bingo::state::HudState, host: &mut FakeHost| {
+        for (player, path, payload) in host.sent.drain(..) {
+            if player == ALICE {
+                client.on_packet(&format!("yet-another-minecraft-bingo:{path}"), &payload).expect("decodes");
+            }
+        }
+    };
+    feed(&mut client, &mut host);
+    assert!(client.selected_card().is_some(), "the round's card is on the HUD");
+    run(&mut session, &mut host, ALICE, "end");
+    run(&mut session, &mut host, ALICE, "reset");
+    for _ in 0..30 {
+        session.tick(&mut host);
+    }
+    feed(&mut client, &mut host);
+    assert!(client.selected_card().is_none(), "no card of the last round in the lobby");
 }

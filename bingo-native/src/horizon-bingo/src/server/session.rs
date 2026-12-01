@@ -485,6 +485,7 @@ impl Session {
                 self.send_round(host, player.uuid);
             }
             GameStatus::Postgame => {
+                self.postgame_mode(host, player.uuid, &player.name);
                 self.send_game_over(host, player.uuid, true);
                 self.send_vote_updates(host);
             }
@@ -1330,7 +1331,7 @@ impl Session {
             Command::Defaults => self.set_rule(host, |rules| *rules = Options::default(), "rules"),
             Command::ShuffleTeams(count) => self.shuffle_teams(host, count),
             Command::Join(team) => self.join_team(host, player, &team),
-            Command::Spectator => self.become_spectator(host, player),
+            Command::Spectator => self.spectator_command(host, player),
             Command::Ready => self.toggle_ready(host, player),
             Command::ReadyCancel => self.cancel_ready(host),
             Command::TimeLimit(minutes) => self.set_time_limit(host, minutes),
@@ -1896,6 +1897,7 @@ impl Session {
                 Event::Ended { winner } => self.announce_end(host, winner),
                 Event::Reset => self.reset_round(host),
                 Event::Resumed => {
+                    self.resume_modes(host);
                     send_all(host, self.game_status());
                     host.broadcast_line(&texts::game_continues());
                 }
@@ -1965,6 +1967,7 @@ impl Session {
         Self::clear_saved_game(host);
         self.end_winner = Some(winner.clone());
         for player in host.players() {
+            self.postgame_mode(host, player.uuid, &player.name);
             self.send_game_over(host, player.uuid, false);
         }
         self.send_vote_updates(host);
@@ -2055,6 +2058,9 @@ impl Session {
         }
         send_all(host, wire::game_reset());
         send_all(host, wire::card_reset());
+        // `card_reset` leaves the cards on the client's HUD; showing no card takes the last round's one away, as the
+        // original's new card list on entering PREGAME does (`BingoMapController`).
+        send_all(host, wire::display_cards_all(&[]));
         // Back in PREGAME: everyone is reset and in adventure mode (`PlayerController.updateGameMode`). The lobby book
         // goes with the inventory, so it is given again.
         for player in host.players() {

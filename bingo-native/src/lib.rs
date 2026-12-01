@@ -882,7 +882,7 @@ impl Hooks for Mod {
     }
 
     fn item_toss(&self, host: &mut dyn ServerHost, event: &mut ItemTossEvent) -> Flow {
-        if server::tossed_item_vanishes(&*host, event.item) { Flow::Cancel } else { Flow::Continue }
+        if server::tossed_item_vanishes(host, event.player, event.item) { Flow::Cancel } else { Flow::Continue }
     }
 
     fn living_drops(&self, _host: &mut dyn ServerHost, event: &mut LivingDropsEvent<'_>) -> Flow {

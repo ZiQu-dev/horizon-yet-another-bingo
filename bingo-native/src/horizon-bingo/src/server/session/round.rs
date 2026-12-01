@@ -46,6 +46,7 @@ impl Session {
             host.command(&command);
         }
         self.reset_at.insert(uuid, self.ticks);
+        host.clear_ender_chest(uuid);
         host.reset_stats(uuid);
         host.forget_advancements(uuid);
         // `effect clear` took the night vision too: the controller gives it again.
@@ -209,6 +210,37 @@ impl Session {
         self.send_round(host, player);
         self.save_playing(host);
         "You are now a spectator.".to_string()
+    }
+
+    /// The game mode after a game (`updateGameMode` in POSTGAME): spectator for a client with the card HUD, creative for
+    /// any other.
+    pub(super) fn postgame_mode(&self, host: &mut dyn ServerHost, uuid: u128, name: &str) {
+        let mode = if self.has_card_hud(uuid) { "spectator" } else { "creative" };
+        host.command(&format!("gamemode {mode} {name}"));
+    }
+
+    /// Keep Playing: team players are back in survival and everyone else watches. Nothing they have is taken
+    /// (the original does not reset on the way back from POSTGAME).
+    pub(super) fn resume_modes(&self, host: &mut dyn ServerHost) {
+        for player in host.players() {
+            let mode = if self.teams.team_of(player.uuid).is_some() { "survival" } else { "spectator" };
+            host.command(&format!("gamemode {mode} {}", player.name));
+        }
+    }
+
+    /// `/spectator`: before a game the player leaves their team. After one it switches them between spectator and
+    /// creative (`SpectatorCommand.toggleSpectator`).
+    pub(super) fn spectator_command(&mut self, host: &mut dyn ServerHost, player: Option<u128>) -> String {
+        let (GameStatus::Postgame, Some(uuid)) = (self.game.status(), player) else {
+            return self.become_spectator(host, player);
+        };
+        let watching = host
+            .world_port()
+            .is_some_and(|port| port.player_mode(uuid) == Some(world_reset::Mode::Spectator));
+        let mode = if watching { "creative" } else { "spectator" };
+        let name = player_name(&*host, uuid);
+        host.command(&format!("gamemode {mode} {name}"));
+        String::new()
     }
 
     /// A player is back after a death (the engine's `player_respawned`). The death took every effect, so the night

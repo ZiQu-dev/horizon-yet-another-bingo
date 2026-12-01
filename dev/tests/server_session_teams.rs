@@ -63,6 +63,11 @@ impl FakeHost {
 }
 
 impl ServerHost for FakeHost {
+    /// Joining a running game is for operators (`COMMAND_JOIN_PLAYER`; the refusal is in run2_runtime.rs).
+    fn is_operator(&self, _player: u128) -> bool {
+        true
+    }
+
     fn send(&mut self, player: u128, path: &str, payload: Vec<u8>) {
         self.sent.push(Sent { player, path: path.to_string(), payload });
     }

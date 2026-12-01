@@ -91,6 +91,8 @@ pub trait ServerHost {
     fn chest_slot_empty(&self, _player: u128) -> Option<bool> {
         None
     }
+    /// Empties a player's ender chest, which `/clear` does not reach. The default does nothing.
+    fn clear_ender_chest(&mut self, _player: u128) {}
     /// Sets every statistic of a player back to 0 (the original resets them with each round). The default does nothing.
     fn reset_stats(&mut self, _player: u128) {}
     /// Forgets what the host remembers about a player's advancements, as they are revoked. The default does nothing.

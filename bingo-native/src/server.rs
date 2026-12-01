@@ -115,6 +115,10 @@ const USAGES: [(&str, &str); 53] = [
 ];
 /// The chest in `player_inventory_slots`' numbers.
 const CHEST_SLOT: u32 = 38;
+/// The slots of an ender chest, and of the main inventory.
+const ENDER_CHEST_SLOTS: u32 = 27;
+const MAIN_SLOTS: u32 = 36;
+const KEEP_TAG: &str = "bingo_keep";
 /// The custom data keys of the mod's items that never score, and of those that never lie on the ground.
 const IGNORE_TAG: &str = "bingo_ignore";
 const VANISH_TAG: &str = "bingo_vanish";
@@ -393,6 +397,16 @@ impl ServerHost for ServerAdapter<'_> {
         Some(slots.iter().all(|(slot, _)| *slot != CHEST_SLOT))
     }
 
+    fn clear_ender_chest(&mut self, player: u128) {
+        let Some(handle) = self.host.player(player) else { return };
+        for slot in 0..ENDER_CHEST_SLOTS {
+            if handle.set_ender_chest_slot(&mut *self.host, slot, None).is_err() {
+                log(&format!("bingo: ender chest of {player:032x} not emptied"));
+                return;
+            }
+        }
+    }
+
     fn reset_stats(&mut self, player: u128) {
         let done = self
             .host
@@ -567,6 +581,13 @@ impl ServerHost for ServerAdapter<'_> {
         let Some(name) = online_name(&*self.host, player) else {
             return false;
         };
+        // A dead player cannot be given anything: the command would fail, and be tried again on every tick.
+        let alive = self.host.player(player).is_some_and(|handle| {
+            mod_api::LivingRef::new(handle.entity()).alive(&*self.host).unwrap_or(true)
+        });
+        if !alive {
+            return false;
+        }
         self.command(&format!("give {name} {item}[{components}]"));
         true
     }
@@ -1120,11 +1141,25 @@ pub fn player_logged_out(host: &mut dyn mod_api::ServerHost, uuid: u128) {
     });
 }
 
-/// Whether a tossed item is one of the mod's that vanish when dropped (`LivingEntityMixin.dropPlayerItem`). The
-/// elytra mode gives its items again on the next tick.
-pub fn tossed_item_vanishes(host: &dyn mod_api::ServerHost, item: mod_api::ItemEntityRef) -> bool {
+/// A tossed item (`LivingEntityMixin.dropPlayerItem`): true when it must not appear in the world because it is one of
+/// the mod's that vanish. One that is also kept (the lobby book) goes back into the inventory.
+pub fn tossed_item_vanishes(host: &mut dyn mod_api::ServerHost, uuid: u128, item: mod_api::ItemEntityRef) -> bool {
     guarded("item toss", || {
-        host.item_entity_stack(item).is_some_and(|stack| carries_tag(&stack, VANISH_TAG))
+        let Some(stack) = host.item_entity_stack(item).filter(|stack| carries_tag(stack, VANISH_TAG)) else {
+            return false;
+        };
+        if carries_tag(&stack, KEEP_TAG) {
+            if let Some(player) = host.player(uuid) {
+                // Only with a free slot: what does not fit would be tossed again, back into this hook.
+                let room = player.inventory_slots(&*host).is_some_and(|slots| {
+                    slots.iter().filter(|(slot, _)| *slot < MAIN_SLOTS).count() < MAIN_SLOTS as usize
+                });
+                if room && player.give_stack(host, stack).is_err() {
+                    log(&format!("bingo: a kept item of {uuid:032x} not given back"));
+                }
+            }
+        }
+        true
     })
     .unwrap_or(false)
 }
