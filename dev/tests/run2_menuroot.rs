@@ -372,3 +372,30 @@ fn a_rule_tile_resets_the_ready_countdown() {
         assert!(world.session.is_pregame(), "{tile:?}: the old countdown went on and started the game");
     }
 }
+
+#[test]
+fn reset_defaults_asks_first_and_resets_every_option_with_the_time_limit() {
+    let mut world = World::new(&[(ALICE, "Alice")]);
+    let fresh = world.panel();
+    for tile in [Tile::GoalMore, Tile::Difficulty(2), Tile::AutoShuffle, Tile::TeamsMore, Tile::TimeMore] {
+        world.click(ALICE, true, tile);
+    }
+    let changed = world.panel();
+    // The tile only asks: nothing changes until the red button.
+    assert_eq!(world.click(ALICE, true, Tile::ResetDefaults), Seen::Page(Page::ResetPrompt));
+    assert_eq!(world.panel(), changed);
+    let rules = world.session.rules().clone();
+    let view = View { rules: &rules, pregame: true, operator: true };
+    let page = menu::contents(&Page::ResetPrompt, &view);
+    assert_eq!(page[menu::RESET_CONFIRM_SLOT].as_ref().unwrap().name, "Reset Defaults");
+    assert_eq!(menu::click(&Page::ResetPrompt, menu::BACK_SLOT, &view), Outcome::Show(Page::Root));
+    // Anyone else gets a refusal instead of the prompt.
+    assert_eq!(world.click(ALICE, false, Tile::ResetDefaults), Seen::Told(menu::NOT_OPERATOR.to_string()));
+    let seen = world.chest(ALICE, true, &Page::ResetPrompt, menu::RESET_CONFIRM_SLOT);
+    assert!(matches!(&seen, Seen::Ran(line, _) if line == "defaults"), "{seen:?}");
+    assert_eq!(world.panel(), fresh);
+    assert_eq!(lobby_scene::refresh_commands(&changed, &fresh).is_empty(), false);
+    start(&mut world);
+    assert_eq!(world.card_tiers(), [0, 0, 0, 9, 16]);
+    assert_eq!(world.game()["timeLimitSecs"], Value::Null);
+}

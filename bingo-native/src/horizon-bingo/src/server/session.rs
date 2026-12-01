@@ -1344,7 +1344,13 @@ impl Session {
                 self.dispatch(host, events);
                 self.say(texts::reset_success())
             }
-            Command::Defaults => self.set_rule(host, |rules| *rules = Options::default(), "rules"),
+            Command::Defaults => {
+                // The time limit is one of the original's options too (`resetToDefaults`), though the game holds it here.
+                if self.game.status() == GameStatus::Pregame && !self.starting() {
+                    self.game.set_time_limit(self.options.game.time_limit_secs);
+                }
+                self.set_rule(host, |rules| *rules = Options::default(), "rules")
+            }
             Command::ShuffleTeams(count) => self.shuffle_teams(host, count),
             Command::Join(team) => self.join_team(host, player, &team),
             Command::Spectator => self.become_spectator(host, player),

@@ -1322,6 +1322,13 @@ pub(crate) fn open_panel_page(host: &mut dyn mod_api::ServerHost, uuid: u128, pa
 fn run_panel_outcome(host: &mut dyn mod_api::ServerHost, uuid: u128, outcome: Outcome, sound: Option<&str>) {
     match outcome {
         Outcome::Tell(text) => tell_player(host, uuid, Text::literal(text)),
+        // Reset Defaults asks first, on a page of the chest menu.
+        Outcome::Show(page) => {
+            if let Some(sound) = sound {
+                ServerAdapter { host: &mut *host }.play_sound(uuid, sound);
+            }
+            open_lobby_page(host, uuid, page);
+        }
         Outcome::Run(line) => {
             if let Some(sound) = sound {
                 ServerAdapter { host: &mut *host }.play_sound(uuid, sound);
@@ -1431,6 +1438,8 @@ pub fn menu_clicked(
                     .unwrap_or_else(PoisonError::into_inner)
                     .page(uuid, window);
                 if let Some(page) = page {
+                    // A confirmed reset goes back to the root page, as the original's prompt does.
+                    let page = if page == Page::ResetPrompt { Page::Root } else { page };
                     show_lobby_page(host, uuid, window, page);
                 }
             }
