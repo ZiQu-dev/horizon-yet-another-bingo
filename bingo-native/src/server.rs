@@ -233,15 +233,52 @@ pub fn server_about_to_start() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clear();
+    ADVANCEMENTS_LOADED.store(false, Ordering::Relaxed);
     *SIDEBAR.lock().unwrap_or_else(PoisonError::into_inner) = Shown::new();
 }
 
+/// The world data file `ADVANCEMENTS_DONE` is kept in, so a restarted server still knows them: one `<player> <id>`
+/// line each.
+const ADVANCEMENTS_FILE: &str = "advancements-done.txt";
+/// Whether the file was read for this server's world. Cleared when a server starts.
+static ADVANCEMENTS_LOADED: AtomicBool = AtomicBool::new(false);
+
 /// A player finished an advancement (the mod's `player_advancement_done` hook calls this). Kept for `has_advancement`.
-pub fn advancement_done(player: u128, id: &str) {
-    ADVANCEMENTS_DONE
+pub fn advancement_done(host: &mut dyn mod_api::ServerHost, player: u128, id: &str) {
+    let mut adapter = ServerAdapter { host };
+    load_advancements(&mut adapter);
+    let added = ADVANCEMENTS_DONE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert((player, id.to_owned()));
+    if added {
+        save_advancements(&mut adapter);
+    }
+}
+
+/// Reads `ADVANCEMENTS_FILE` into the set, once per server.
+fn load_advancements(adapter: &mut ServerAdapter<'_>) {
+    if ADVANCEMENTS_LOADED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let Some(text) = adapter.read_file(ADVANCEMENTS_FILE) else {
+        return;
+    };
+    let mut done = ADVANCEMENTS_DONE.lock().unwrap_or_else(PoisonError::into_inner);
+    done.extend(text.lines().filter_map(|line| {
+        let (player, id) = line.split_once(' ')?;
+        Some((u128::from_str_radix(player, 16).ok()?, id.to_owned()))
+    }));
+}
+
+fn save_advancements(adapter: &mut ServerAdapter<'_>) {
+    let text: String = ADVANCEMENTS_DONE
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .map(|(player, id)| format!("{player:032x} {id}\n"))
+        .collect();
+    adapter.write_file(ADVANCEMENTS_FILE, &text);
 }
 
 /// Sends a chat line to one online player. An offline or unknown uuid gets nothing.
@@ -371,6 +408,23 @@ impl ServerHost for ServerAdapter<'_> {
             .player(player)?
             .stat(&*self.host, kind, key)
             .map(i64::from)
+    }
+
+    fn clear_advancements(&mut self, player: u128, name: &str) {
+        load_advancements(self);
+        ADVANCEMENTS_DONE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(owner, _)| *owner != player);
+        save_advancements(self);
+        // The revoke runs after this tick; what the player earns from then on is heard again.
+        self.command(&format!("advancement revoke {name} everything"));
+    }
+
+    fn advancement_icon(&mut self, id: &str) -> Option<String> {
+        let id = Identifier::parse(id).ok()?;
+        let icon = self.host.advancement(&id)?.display?.icon;
+        item_key_names(&*self.host).get(&icon.item()).cloned()
     }
 
     fn has_advancement(&self, player: u128, id: &str) -> bool {

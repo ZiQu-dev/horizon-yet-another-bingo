@@ -140,7 +140,7 @@ pub fn replace_squares(seed: u64, pool: &Pool, card: &mut Card, indices: &[usize
     let mut rng = Rng::new(seed);
     let mut excluded = HashSet::new();
     for square in &card.squares {
-        exclude_with_groups(pool, &mut excluded, &square.item);
+        exclude_with_groups(pool, &mut excluded, super::objectives::base_key(&square.item));
     }
     for &index in indices {
         let Some(tier) = card.squares.get(index).map(|square| square.tier) else { continue };

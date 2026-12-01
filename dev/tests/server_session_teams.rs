@@ -198,7 +198,9 @@ fn two_teams_share_one_card_and_each_sees_the_others_finds_as_taken_by_them() {
             "team add bingo_blue",
             "team modify bingo_blue color blue",
             "team join bingo_blue Bob",
+            "advancement revoke Alice everything",
             "gamemode survival Alice",
+            "advancement revoke Bob everything",
             "gamemode survival Bob",
         ]
     );
@@ -454,7 +456,9 @@ fn start_sends_the_team_commands_and_spreads_the_players_when_there_are_two_team
             "tp @a[team=bingo_blue,tag=!bingo_spread] Bob",
             "tag Alice remove bingo_spread",
             "tag Bob remove bingo_spread",
+            "advancement revoke Alice everything",
             "gamemode survival Alice",
+            "advancement revoke Bob everything",
             "gamemode survival Bob",
         ]
     );
@@ -473,7 +477,7 @@ fn one_team_is_not_spread_and_a_pink_team_gets_its_vanilla_colour() {
     run(&mut session, &mut host, Some(ALICE), "start");
     assert_eq!(
         host.take_commands(),
-        ["gamerule pvp true", "gamerule keep_inventory false", "team add bingo_pink", "team modify bingo_pink color light_purple", "team join bingo_pink Alice", "gamemode survival Alice"]
+        ["gamerule pvp true", "gamerule keep_inventory false", "team add bingo_pink", "team modify bingo_pink color light_purple", "team join bingo_pink Alice", "advancement revoke Alice everything", "gamemode survival Alice"]
     );
 }
 

@@ -879,8 +879,8 @@ impl Hooks for Mod {
     }
 
     /// The advancement squares read what this hears (`ServerAdapter::has_advancement`): the API has no progress read.
-    fn player_advancement_done(&self, _host: &mut dyn ServerHost, event: &mut PlayerAdvancementDoneEvent<'_>) {
-        server::advancement_done(event.player, event.advancement);
+    fn player_advancement_done(&self, host: &mut dyn ServerHost, event: &mut PlayerAdvancementDoneEvent<'_>) {
+        server::advancement_done(host, event.player, event.advancement);
     }
 
     fn player_inventory_changed(&self, host: &mut dyn ServerHost, event: &mut PlayerInventoryChangedEvent<'_>) {

@@ -339,6 +339,23 @@ pub fn card_tiles_seen(
     item_id: &dyn Fn(&str) -> Option<i32>,
     should_notify: bool,
 ) -> (&'static str, Vec<u8>) {
+    encode_card_tiles(&card_tiles_seen_packet(viewer_team, card, found_by, views, item_id, should_notify))
+}
+
+/// The packet's bytes, with its channel.
+pub fn encode_card_tiles(packet: &CardTilesPacket) -> (&'static str, Vec<u8>) {
+    ("update_card_tiles", encode(|w| packet.write(w).expect("update_card_tiles: a tile fails to write")))
+}
+
+/// [`card_tiles_seen`] before it is written, for a card whose objective squares are drawn over it.
+pub fn card_tiles_seen_packet(
+    viewer_team: &str,
+    card: &Card,
+    found_by: &[(&str, &[usize])],
+    views: &[TileView],
+    item_id: &dyn Fn(&str) -> Option<i32>,
+    should_notify: bool,
+) -> CardTilesPacket {
     assert_eq!(card.squares.len(), CARD_SQUARES, "a card has {CARD_SQUARES} squares");
     assert_eq!(views.len(), CARD_SQUARES, "a view per square");
     let viewer_found: &[usize] = match found_by.iter().find(|entry| entry.0 == viewer_team) {
@@ -396,8 +413,7 @@ pub fn card_tiles_seen(
             (index as i32, tile)
         })
         .collect();
-    let packet = CardTilesPacket { team_key: Some(viewer_team.to_owned()), tiles, should_notify };
-    ("update_card_tiles", encode(|w| packet.write(w).expect("update_card_tiles: a tile fails to write")))
+    CardTilesPacket { team_key: Some(viewer_team.to_owned()), tiles, should_notify }
 }
 
 /// The decoration of a square's picture: a free space has its own frame.
