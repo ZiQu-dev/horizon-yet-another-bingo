@@ -2438,7 +2438,11 @@ impl Session {
 
     /// The boss bar of each team member online, with the time left, every 10 ticks while the game has a time limit.
     fn send_boss_bars(&mut self, host: &mut dyn ServerHost) {
-        let Some(remaining) = self.game.remaining_ms() else { return };
+        let Some(remaining) = self.game.remaining_ms() else {
+            // The limit was turned off during play: no bar is left showing the old time.
+            self.hide_boss_bars(host);
+            return;
+        };
         let total = remaining + self.game.elapsed_ms();
         if total <= 0 {
             return;

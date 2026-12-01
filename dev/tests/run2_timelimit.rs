@@ -28,6 +28,8 @@ struct FakeHost {
     tells: Vec<(u128, String)>,
     broadcasts: Vec<String>,
     files: HashMap<String, String>,
+    /// Who sees a boss bar now.
+    bars: std::collections::BTreeSet<(u128, String)>,
 }
 
 impl ServerHost for FakeHost {
@@ -47,6 +49,13 @@ impl ServerHost for FakeHost {
         Some(item.len() as i32)
     }
     fn command(&mut self, _line: &str) {}
+    fn boss_bar(&mut self, player: u128, id: &str, _title: &str, _progress: f32, visible: bool) {
+        if visible {
+            self.bars.insert((player, id.to_string()));
+        } else {
+            self.bars.remove(&(player, id.to_string()));
+        }
+    }
     fn read_file(&mut self, name: &str) -> Option<String> {
         self.files.get(name).cloned()
     }
@@ -437,4 +446,14 @@ fn a_crash_during_play_loses_at_most_ten_seconds() {
     let line = status(&mut session, &mut after);
     let left: i64 = line.split("Time left: ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
     assert!((172..=182).contains(&left), "{line}");
+}
+
+#[test]
+fn turning_the_limit_off_during_play_takes_the_time_bar_away() {
+    let (mut session, mut host) = start(&["timelimit 5"]);
+    ticks(&mut session, &mut host, 10);
+    assert_eq!(host.bars.len(), 2);
+    run(&mut session, &mut host, "timelimit off");
+    ticks(&mut session, &mut host, 10);
+    assert!(host.bars.is_empty(), "{:?}", host.bars);
 }
