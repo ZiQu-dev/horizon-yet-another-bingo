@@ -361,3 +361,32 @@ fn a_team_emptied_during_the_round_stays_in_the_round_and_the_ranking() {
     let (_, _, payload) = s.host.sent.iter().find(|(to, path, _)| *to == ALICE && path.starts_with("game_over")).expect("the end screen");
     assert!(String::from_utf8_lossy(payload).contains("bingo_green"), "the empty team is ranked");
 }
+
+#[test]
+fn the_ready_line_is_taken_off_every_screen_when_the_game_starts_and_resumes() {
+    // Found live: the lobby's countdown stayed over the game. `ReadyController.onStateChange` sends a stopped timer.
+    for countdown_secs in [0, 3] {
+        let mut s = two_on_teams();
+        s.session = Session::new(SessionOptions {
+            game: GameOptions { countdown_secs, time_limit_secs: None },
+            ..SessionOptions::default()
+        });
+        s.pad(ALICE, "bingo_red");
+        s.pad(BOB, "bingo_blue");
+        s.run(ALICE, "ready");
+        assert!(s.ready_screen(BOB).is_running);
+        s.run(ALICE, "start");
+        s.ticks(20 * 12);
+        assert!(s.playing());
+        for player in [ALICE, BOB] {
+            let screen = s.ready_screen(player);
+            assert!(!screen.is_running && !screen.can_send_ready && screen.subtitle.is_none(), "{screen:?}");
+        }
+    }
+    let mut s = ended_game(&THREE[..2]);
+    s.run(ALICE, "ready keep_playing");
+    s.run(BOB, "ready keep_playing");
+    assert!(s.playing());
+    assert!(!s.ready_screen(BOB).is_running);
+    assert!(s.ready_screen(BOB).vote_options.is_empty());
+}

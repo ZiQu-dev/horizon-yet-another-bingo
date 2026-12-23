@@ -272,7 +272,10 @@ fn full_game_from_start_to_game_over() {
     // The original waits 100 ticks before its first number, so the start sends no countdown packet; the players are
     // held for the delay and the countdown (5 s + 3 s, and a second over) from the start.
     assert_eq!(count(&start, ALICE, "countdown"), 0);
-    assert_eq!(start.len(), 2);
+    // Each player's lobby ready line is also taken down (`ReadyController.onStateChange`), at the press and at the
+    // state change.
+    assert_eq!(count(&start, ALICE, "ready_timer_update_v2"), 2);
+    assert_eq!(start.len(), 6);
     assert!(run(&mut session, &mut host, None, "status").contains("Starting"));
 
     // Ticks 1 to 160: the countdown shows 3 at tick 101, 2 at tick 121 and 1 at tick 141; the game is still Starting.

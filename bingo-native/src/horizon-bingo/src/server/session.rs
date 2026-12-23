@@ -1614,6 +1614,8 @@ impl Session {
         }
         self.teams = teams;
         self.ready.clear();
+        // The worlds may take a while to reset: the lobby's countdown goes now.
+        self.dismiss_ready_screen(host);
         match host.world_port() {
             None => self.begin_game(host),
             Some(port) => {
@@ -1888,6 +1890,17 @@ impl Session {
         }
     }
 
+    /// `ReadyController.onStateChange`: a packet with no timer running takes the ready line off every screen.
+    fn dismiss_ready_screen(&self, host: &mut dyn ServerHost) {
+        let (state, status) = match self.game.status() {
+            GameStatus::Pregame => ("pregame", GameStatus::Pregame),
+            GameStatus::Starting => ("countdown", GameStatus::Starting),
+            GameStatus::Playing => ("playing", GameStatus::Playing),
+            GameStatus::Postgame => ("postgame", GameStatus::Postgame),
+        };
+        send_all(host, encode_update_v2(&super::ready::dismiss_packet(state, status)));
+    }
+
     /// The ready screen to everyone online, from the ready timer.
     fn send_ready_updates(&self, host: &mut dyn ServerHost) {
         let players = host.players();
@@ -1903,6 +1916,9 @@ impl Session {
             match event {
                 Event::StatusChanged(status) => {
                     send_all(host, self.game_status());
+                    if matches!(status, GameStatus::Starting | GameStatus::Playing) {
+                        self.dismiss_ready_screen(host);
+                    }
                     if status == GameStatus::Starting {
                         // Held for the whole start delay and the countdown (the original rides the players on bats
                         // from entering COUNTDOWN, CountdownController.kt:55-93, 145-148), not only the numbers.
@@ -1928,6 +1944,7 @@ impl Session {
                 Event::Reset => self.reset_round(host),
                 Event::Resumed => {
                     send_all(host, self.game_status());
+                    self.dismiss_ready_screen(host);
                     host.broadcast_line(&texts::game_continues());
                 }
             }

@@ -381,6 +381,24 @@ pub fn postgame_packet(
     }
 }
 
+/// The packet that takes the ready line away: no timer, nothing to send, no vote options.
+pub fn dismiss_packet(state_identifier: &str, status: GameStatus) -> ReadyUpdatePacket {
+    ReadyUpdatePacket {
+        is_running: false,
+        is_ready: false,
+        state: GameState { identifier: state_identifier.to_owned(), status },
+        remaining_millis: 0,
+        total_millis: 0,
+        ready_players: 0,
+        total_players: 0,
+        title: None,
+        subtitle: None,
+        can_send_ready: false,
+        vote_options: Vec::new(),
+        vote_pending: None,
+    }
+}
+
 /// Encodes the packet on channel `ready_timer_update_v2` (the path without namespace, as `wire.rs` returns it).
 pub fn encode_update_v2(packet: &ReadyUpdatePacket) -> (&'static str, Vec<u8>) {
     let bytes = encode(|w| packet.write_v2(w).expect("ready_timer_update_v2: a text component fails to write"));
