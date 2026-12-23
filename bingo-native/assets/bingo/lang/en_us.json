@@ -27,6 +27,7 @@
   "bingo.command.end.success": "Stopped the game!",
   "bingo.command.filter.includes_unobtainable": "This filter could include unobtainable items! You might want this instead:",
   "bingo.command.join.spectators": "Moved player %s to spectators!",
+  "bingo.native.join.game_started": "Cannot join a team - The game has already started!",
   "bingo.command.join.success": "Moved player %s onto team %s!",
   "bingo.command.join.already_on_team": "The player is already on team %s!",
   "bingo.command.join.does_not_exist": "Team '%s' does not exist!",

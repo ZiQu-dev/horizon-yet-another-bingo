@@ -10,8 +10,8 @@ use mod_api::{
     ClientHost, ClientPacketEvent, ClientPlayerLoggingInEvent, ClientPlayerLoggingOutEvent, ClientTickPostEvent,
     CommandArgumentValue, CommandInvocation, CommandSource, ConfigPath, DrawContext, Flow, GuiLayerPostEvent,
     GuiLayerPreEvent, Hooks, IPayloadContext, IPayloadHandler, KeyRegistration, MenuClickedEvent, MenuClosedEvent,
-    PayloadBytes, PayloadHandleError, PayloadId, PlayerAdvancementDoneEvent,
-    PlayerLoggedInEvent, PlayerLoggedOutEvent,
+    PayloadBytes, PayloadHandleError, PayloadId, ItemTossEvent, LivingDropsEvent, PlayerAdvancementDoneEvent,
+    PlayerLoggedInEvent, PlayerLoggedOutEvent, PlayerRespawnedEvent,
     RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerAboutToStartEvent, ServerChatEvent, ServerHost, ServerStoppingEvent, ServerTickEvent,
@@ -886,6 +886,21 @@ impl Hooks for Mod {
     /// The advancement squares read what this hears (`ServerAdapter::has_advancement`): the API has no progress read.
     fn player_advancement_done(&self, host: &mut dyn ServerHost, event: &mut PlayerAdvancementDoneEvent<'_>) {
         server::advancement_done(host, event.player, event.advancement);
+    }
+
+    fn item_toss(&self, host: &mut dyn ServerHost, event: &mut ItemTossEvent) -> Flow {
+        if server::tossed_item_vanishes(host, event.player, event.item) { Flow::Cancel } else { Flow::Continue }
+    }
+
+    fn living_drops(&self, _host: &mut dyn ServerHost, event: &mut LivingDropsEvent<'_>) -> Flow {
+        if event.player.is_some() {
+            server::remove_vanishing_drops(event.drops);
+        }
+        Flow::Continue
+    }
+
+    fn player_respawned(&self, host: &mut dyn ServerHost, event: &mut PlayerRespawnedEvent<'_>) {
+        server::player_respawned(host, event.player);
     }
 
     fn register_commands(&self, _host: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {

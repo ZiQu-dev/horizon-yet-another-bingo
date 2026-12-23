@@ -49,6 +49,11 @@ impl FakeHost {
 }
 
 impl ServerHost for FakeHost {
+    /// Joining a running game is for operators (`COMMAND_JOIN_PLAYER`; the refusal is in run2_runtime.rs).
+    fn is_operator(&self, _player: u128) -> bool {
+        true
+    }
+
     fn send(&mut self, player: u128, path: &str, payload: Vec<u8>) {
         self.sent.push(Sent { player, path: path.to_string(), payload });
     }
@@ -399,7 +404,6 @@ fn toggles_set_before_start_reach_the_server_commands_and_the_players_at_countdo
     for expected in [
         "gamerule pvp false",
         "gamerule keep_inventory true",
-        "give Alice elytra[custom_data={bingo_ignore:1b}]",
         "effect give Alice night_vision infinite 0 true",
     ] {
         assert!(commands.iter().any(|c| c == expected), "{expected} missing from {commands:?}");
@@ -547,10 +551,11 @@ fn a_player_who_joins_a_running_game_watches_until_they_join_a_playing_team() {
     assert!(host.take_commands().is_empty());
 
     assert_eq!(run(&mut session, &mut host, Some(CAROL), "join red"), "Moved player Carol onto team Red!");
-    assert_eq!(
-        host.take_commands(),
-        ["team join bingo_red Carol", "gamemode survival Carol", "tp Carol Alice"]
-    );
+    // She starts clean and equipped (the reset itself is pinned in run2_runtime.rs).
+    let commands = host.take_commands();
+    for expected in ["team join bingo_red Carol", "clear Carol", "gamemode survival Carol", "tp Carol Alice"] {
+        assert!(commands.iter().any(|c| c == expected), "{expected} missing from {commands:?}");
+    }
 }
 
 #[test]

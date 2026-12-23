@@ -156,8 +156,11 @@ fn the_effect_stays_after_the_game_and_is_taken_away_when_the_game_goes_back_to_
     ticks(&mut session, &mut host, 1);
     assert!(host.take_effects().is_empty());
 
-    // Back in the lobby nobody should have it, so Alice loses it.
+    // Back in the lobby every effect is taken with the rest of the player's state (`resetPlayerHealth`).
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote lobby"), "The vote is over: back to the lobby.");
     ticks(&mut session, &mut host, 1);
-    assert_eq!(host.take_effects(), ["effect clear Alice night_vision"]);
+    assert_eq!(
+        host.take_effects(),
+        ["effect clear Alice", "effect give Alice minecraft:instant_health 1 10 true", "effect give Alice minecraft:saturation 1 20 true"]
+    );
 }

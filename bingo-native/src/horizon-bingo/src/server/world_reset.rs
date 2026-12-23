@@ -290,6 +290,11 @@ impl WorldReset {
         self.state = State::AwaitingSpawn { waits: 0, staged };
     }
 
+    /// Ends the check that follows a start: the players were sent elsewhere on purpose (the team spread).
+    pub fn end_settle(&mut self) {
+        self.settle_ticks = 0;
+    }
+
     /// The game ended, was reset, or the lobby was entered again: the players go back to the lobby. Idempotent: false,
     /// with nothing moved, when no start or game is running. A reset still with the engine is given up here; its
     /// `levels_reset_done` then does nothing.

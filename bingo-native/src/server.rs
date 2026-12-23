@@ -126,8 +126,16 @@ const USAGES: [(&str, &str); 63] = [
     ("ready", "ready"),
     ("spectator", "spectator"),
 ];
+/// The chest in `player_inventory_slots`' numbers.
+const CHEST_SLOT: u32 = 38;
+/// The slots of an ender chest, and of the main inventory.
+const ENDER_CHEST_SLOTS: u32 = 27;
+const MAIN_SLOTS: u32 = 36;
+const KEEP_TAG: &str = "bingo_keep";
+/// The custom data key of the mod's items that never lie on the ground.
+const VANISH_TAG: &str = "bingo_vanish";
 /// The most console commands queued for the next server tick; more are dropped and logged.
-const COMMAND_QUEUE_MAX: usize = 256;
+const COMMAND_QUEUE_MAX: usize = 2048;
 
 /// The one session of this server. Made on the first server hook.
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
@@ -401,6 +409,11 @@ impl ServerHost for ServerAdapter<'_> {
         }
     }
 
+    fn command_result(&mut self, line: &str) -> Option<i32> {
+        // Run at once. 1 for a command that worked, 0 for one that failed: the count itself is not read.
+        Some(i32::from(self.host.commands().run_command_with_output(line).success))
+    }
+
     fn set_game_rule(&mut self, rule: &str, value: bool) {
         // The overworld's own setter (`GameRules.set`). The `gamerule` command refuses a rule that already has the
         // value, so it failed for the defaults (`pvp true`, `keep_inventory false`); the setter does not. Without an
@@ -426,6 +439,36 @@ impl ServerHost for ServerAdapter<'_> {
             .player(player)?
             .stat(&*self.host, kind, key)
             .map(i64::from)
+    }
+
+    fn tagged_items(&self, player: u128, tag: &str) -> Option<u32> {
+        let slots = self.host.player(player)?.inventory_slots(&*self.host)?;
+        Some(slots.iter().filter(|(_, stack)| carries_tag(stack, tag)).map(|(_, stack)| stack.count()).sum())
+    }
+
+    fn chest_slot_empty(&self, player: u128) -> Option<bool> {
+        let slots = self.host.player(player)?.inventory_slots(&*self.host)?;
+        Some(slots.iter().all(|(slot, _)| *slot != CHEST_SLOT))
+    }
+
+    fn clear_ender_chest(&mut self, player: u128) {
+        let Some(handle) = self.host.player(player) else { return };
+        for slot in 0..ENDER_CHEST_SLOTS {
+            if handle.set_ender_chest_slot(&mut *self.host, slot, None).is_err() {
+                log(&format!("bingo: ender chest of {player:032x} not emptied"));
+                return;
+            }
+        }
+    }
+
+    fn reset_stats(&mut self, player: u128) {
+        let done = self
+            .host
+            .player(player)
+            .is_some_and(|handle| handle.set_statistics(&mut *self.host, r#"{"stats":{}}"#));
+        if !done {
+            log(&format!("bingo: statistics of {player:032x} not reset"));
+        }
     }
 
     fn clear_advancements(&mut self, player: u128, name: &str) {
@@ -602,6 +645,13 @@ impl ServerHost for ServerAdapter<'_> {
         let Some(name) = online_name(&*self.host, player) else {
             return false;
         };
+        // A dead player cannot be given anything: the command would fail, and be tried again on every tick.
+        let alive = self.host.player(player).is_some_and(|handle| {
+            mod_api::LivingRef::new(handle.entity()).alive(&*self.host).unwrap_or(true)
+        });
+        if !alive {
+            return false;
+        }
         self.command(&format!("give {name} {item}[{components}]"));
         true
     }
@@ -1161,6 +1211,41 @@ pub fn player_logged_out(host: &mut dyn mod_api::ServerHost, uuid: u128) {
     HELD_SEEN.lock().unwrap_or_else(PoisonError::into_inner).remove(&uuid);
     guarded("player logged out", || {
         with_session(|s| s.on_leave(&mut ServerAdapter { host: &mut *host }, uuid))
+    });
+}
+
+/// A tossed item (`LivingEntityMixin.dropPlayerItem`): true when it must not appear in the world because it is one of
+/// the mod's that vanish. One that is also kept (the lobby book) goes back into the inventory.
+pub fn tossed_item_vanishes(host: &mut dyn mod_api::ServerHost, uuid: u128, item: mod_api::ItemEntityRef) -> bool {
+    guarded("item toss", || {
+        let Some(stack) = item.stack(host).filter(|stack| carries_tag(stack, VANISH_TAG)) else {
+            return false;
+        };
+        if carries_tag(&stack, KEEP_TAG) {
+            if let Some(player) = host.player(uuid) {
+                // Only with a free slot: what does not fit would be tossed again, back into this hook.
+                let room = player.inventory_slots(&*host).is_some_and(|slots| {
+                    slots.iter().filter(|(slot, _)| *slot < MAIN_SLOTS).count() < MAIN_SLOTS as usize
+                });
+                if room && player.give_stack(host, stack).is_err() {
+                    log(&format!("bingo: a kept item of {uuid:032x} not given back"));
+                }
+            }
+        }
+        true
+    })
+    .unwrap_or(false)
+}
+
+/// Takes the mod's vanishing items out of what a dying player drops.
+pub fn remove_vanishing_drops(drops: &mut Vec<mod_api::ItemDrop>) {
+    drops.retain(|drop| !carries_tag(&drop.stack, VANISH_TAG));
+}
+
+/// A player came back after a death.
+pub fn player_respawned(host: &mut dyn mod_api::ServerHost, uuid: u128) {
+    guarded("player respawned", || {
+        with_session(|s| s.on_respawn(&mut ServerAdapter { host: &mut *host }, uuid))
     });
 }
 

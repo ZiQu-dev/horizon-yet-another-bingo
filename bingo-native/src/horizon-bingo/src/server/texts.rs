@@ -518,6 +518,11 @@ pub fn ready_not_on_team(spectate_command: &str) -> Line {
     )
 }
 
+/// The refusal of `join <team>` while a game runs, for a player who may not (`JoinCommand`).
+pub fn join_game_started() -> Line {
+    Line::new("bingo.native.join.game_started", "Cannot join a team - The game has already started!", &[])
+}
+
 /// `BINGO Start!`, the chat banner before the options of the game.
 pub fn start_banner() -> Line {
     Line::new("bingo.game.start", "BINGO Start!", &[])

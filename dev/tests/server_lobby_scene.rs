@@ -638,8 +638,9 @@ fn the_countdown_holds_team_players_for_its_length_and_lets_them_go_at_zero() {
     for _ in 0..1 {
         session.tick(&mut host);
     }
+    let thawed: Vec<String> = effects(&host).into_iter().filter(|c| c.contains("slowness") || c.contains("jump_boost")).collect();
     assert_eq!(
-        effects(&host),
+        thawed,
         vec![
             "effect clear Alice minecraft:slowness".to_owned(),
             "effect clear Alice minecraft:jump_boost".to_owned(),
@@ -664,7 +665,7 @@ fn a_reset_during_the_countdown_releases_the_players_and_a_zero_countdown_holds_
     session.command(&mut host, Some(BOB), "join pink");
     host.commands.clear();
     session.command(&mut host, None, "start");
-    assert!(host.commands.iter().all(|c| !c.starts_with("effect ")));
+    assert!(host.commands.iter().all(|c| !c.contains("slowness") && !c.contains("jump_boost")));
 }
 
 fn session_zero() -> (Session, FakeHost) {

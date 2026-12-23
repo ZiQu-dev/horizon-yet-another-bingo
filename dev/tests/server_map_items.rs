@@ -388,7 +388,7 @@ fn the_round_removes_the_preview_from_a_player_who_is_not_playing_and_the_card_s
     assert!(host.take_gives().is_empty(), "no team card is given again: the team already holds it");
     let commands = host.take_commands();
     assert!(commands.contains(&CLEAR_MAPS.replace("{}", "Eve")), "Eve's preview is taken: {commands:?}");
-    assert!(!commands.iter().any(|c| c.starts_with("clear Alice") || c.starts_with("clear Bob")));
+    assert!(!commands.iter().any(|c| c.starts_with("clear Alice minecraft:filled_map") || c.starts_with("clear Bob minecraft:filled_map")));
 }
 
 #[test]

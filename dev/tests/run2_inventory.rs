@@ -302,7 +302,7 @@ fn a_finished_team_of_a_continuing_game_is_sent_card_completed() {
 }
 
 #[test]
-fn an_item_already_held_when_play_begins_counts_without_a_change() {
+fn what_was_held_before_play_is_cleared_and_does_not_count() {
     let mut host = FakeHost { online: vec![player(ALICE, "Alice")], ..FakeHost::default() };
     let items = card_items();
     let mut session = Session::new(SessionOptions {
@@ -321,7 +321,8 @@ fn an_item_already_held_when_play_begins_counts_without_a_change() {
     for _ in 0..600 {
         session.tick(&mut host);
     }
-    assert_eq!(found(&session, "bingo_red"), [3]);
+    // `PlayerController.respawnPlayer` clears the inventory as play begins: what was held before is gone.
+    assert!(found(&session, "bingo_red").is_empty());
 }
 
 #[test]
@@ -338,18 +339,4 @@ fn a_restored_inventory_game_keeps_a_square_until_its_finder_reports() {
     assert_eq!(found(&restored, "bingo_red"), [0], "Alice has not been heard from");
     restored.on_inventory(&mut host, ALICE, &HashMap::new());
     assert!(found(&restored, "bingo_red").is_empty());
-}
-
-#[test]
-fn the_elytra_given_at_the_start_does_not_count() {
-    let mut host = FakeHost::default();
-    host.online = vec![player(ALICE, "Alice")];
-    let mut session = session(Options { elytra: true, ..Options::default() });
-    session.on_join(&mut host, &player(ALICE, "Alice"));
-    session.command(&mut host, None, "start ignore_warnings");
-    assert!(
-        host.commands.contains(&"give Alice elytra[custom_data={bingo_ignore:1b}]".to_string()),
-        "{:?}",
-        host.commands
-    );
 }

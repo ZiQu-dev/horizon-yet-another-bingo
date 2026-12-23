@@ -52,8 +52,6 @@ use serde_json::{json, Map, Value};
 
 /// `CardViewService.FLASHING_DURATION`: a scored tile flashes for 4 seconds.
 const FLASH_TICKS: u64 = 80;
-/// The entity tag that marks the players spread at the start for the moment the command runs.
-const SPREAD_TAG: &str = "bingo_spread";
 /// Files in the mod's data folder.
 const OPTIONS_FILE: &str = "options.json";
 const SETTINGS_FILE: &str = "player-settings.json";
@@ -237,9 +235,13 @@ pub struct Session {
     /// Players the night vision controller has given the effect and not taken it back from. Not saved: after a restart a
     /// player keeps the effect they have until the controller next checks them.
     night_vision: BTreeSet<u128>,
+    /// The tick each player was last reset at, for the elytra mode's wait for the queued `clear`.
+    reset_at: HashMap<u128, u64>,
     /// The tick each team's score last changed at, for the tie announcement (the original's `scoreUpdatedAt`).
     score_updated: BTreeMap<String, u64>,
 }
+
+mod round;
 
 /// A team's score and the round's leader before its progress changes. The change is announced from these and the
 /// score after it (`ScoredItemCheck.updateScores` and `postTickCards`).
@@ -317,7 +319,6 @@ impl Session {
             reply: None,
             countdown_first: false,
             frozen: BTreeSet::new(),
-            missed_start: BTreeSet::new(),
             captures: Captures::default(),
             advancement_icons: BTreeMap::new(),
             objective_runtime: Vec::new(),
@@ -330,6 +331,8 @@ impl Session {
             lobby_cards: HashMap::new(),
             joined_at: HashMap::new(),
             night_vision: BTreeSet::new(),
+            reset_at: HashMap::new(),
+            missed_start: BTreeSet::new(),
             score_updated: BTreeMap::new(),
             options,
         }
@@ -657,18 +660,11 @@ impl Session {
         match self.game.status() {
             GameStatus::Pregame => self.send_ready_updates(host),
             GameStatus::Playing => {
-                if self.teams.team_of(player.uuid).is_none() {
-                    // Joining a running game without a team: watch until `join <team>`.
-                    self.teams.spectate(player.uuid);
-                    host.command(&format!("gamemode spectator {}", player.name));
-                } else {
-                    self.return_to_round(host, player);
-                }
-                self.save_playing(host);
+                self.rejoin_round(host, player);
                 self.send_round(host, player.uuid);
             }
             GameStatus::Postgame => {
-                host.command(&format!("gamemode {} {}", self.postgame_mode(player.uuid), player.name));
+                self.postgame_mode(host, player.uuid, &player.name);
                 self.send_round(host, player.uuid);
                 self.send_game_over(host, player.uuid, true);
                 self.send_vote_updates(host);
@@ -681,42 +677,6 @@ impl Session {
                     host.command(&format!("gamemode spectator {}", player.name));
                 }
             }
-        }
-    }
-
-    /// A team player comes back to a running game, in the mode of their team (`PlayerController.updateGameMode`): their
-    /// saved mode may be the countdown's, or the lobby's. One who left in the lobby goes to the overworld, and one who
-    /// was away when the round began gets the start's things and goes to a team mate.
-    fn return_to_round(&mut self, host: &mut dyn ServerHost, player: &Player) {
-        let Some(team) = self.teams.team_of(player.uuid) else { return };
-        host.command(&format!("gamemode survival {}", player.name));
-        if let Some(port) = host.world_port() {
-            if !port.vanilla_players().contains(&player.uuid) {
-                port.teleport_to_overworld_spawn(player.uuid);
-            }
-        }
-        if !self.missed_start.remove(&player.uuid) {
-            return;
-        }
-        if self.rules.elytra {
-            host.command(&format!("give {} elytra", player.name));
-        }
-        for command in self.rules.kit.give_commands(&player.name) {
-            host.command(&command);
-        }
-        let mates = self.teams.members(team);
-        let mate = host.players().into_iter().find(|other| other.uuid != player.uuid && mates.contains(&other.uuid));
-        if let Some(mate) = mate {
-            host.command(&format!("tp {} {}", player.name, mate.name));
-        }
-    }
-
-    /// The mode after the game: spectator with the card HUD, else creative.
-    fn postgame_mode(&self, player: u128) -> &'static str {
-        if self.has_card_hud(player) {
-            "spectator"
-        } else {
-            "creative"
         }
     }
 
@@ -1491,6 +1451,7 @@ impl Session {
         self.tick_world(host);
         self.tick_game(host);
         self.tick_night_vision(host);
+        self.tick_elytra(host);
     }
 
     /// The engine's `levels_reset` hook: the vanilla worlds are new, so the players go into the new overworld and the
@@ -1840,7 +1801,7 @@ impl Session {
             }
             Command::ShuffleTeams(count) => self.shuffle_teams(host, count),
             Command::Join(team) => self.join_team(host, player, &team),
-            Command::Spectator => self.become_spectator(host, player),
+            Command::Spectator => self.spectator_command(host, player),
             Command::Ready => self.toggle_ready(host, player),
             Command::ReadyCancel => self.cancel_ready(host),
             Command::TimeLimit(minutes) => self.set_time_limit(host, minutes),
@@ -2272,7 +2233,7 @@ impl Session {
     }
 
     /// Commands for the server's team list: each team with members is added and coloured, its online members join it,
-    /// and with `spread` the players are spread out.
+    /// and with `spread` the teams are spread out (`spread_teams`).
     fn add_teams_to_server(&mut self, host: &mut dyn ServerHost, players: &[Player]) {
         for key in self.teams.teams() {
             host.command(&format!("team add {key}"));
@@ -2285,30 +2246,13 @@ impl Session {
             }
             self.added_teams.push(key.to_string());
         }
-        if let Some((_, spread)) = self.options.spread {
-            let distance = (self.rules.spawn_distance as i32).saturating_mul(16).max(16);
-            let spread = spread.max(distance.saturating_mul(2));
-            // Horizon's `spreadplayers ... true` groups remote players into one "team", so the first member of each
-            // team is spread on their own and the rest of the team is teleported to them.
-            let reps: Vec<(&str, &str)> = self
-                .teams
-                .teams()
-                .into_iter()
-                .filter_map(|key| {
-                    let rep = self.teams.members(key).into_iter().find_map(|m| players.iter().find(|p| p.uuid == m))?;
-                    Some((key, rep.name.as_str()))
-                })
-                .collect();
-            if reps.len() >= 2 {
-                for (_, name) in &reps {
-                    host.command(&format!("tag {name} add {SPREAD_TAG}"));
-                }
-                host.command(&format!("spreadplayers 0 0 {distance} {spread} false @a[tag={SPREAD_TAG}]"));
-                for (key, name) in &reps {
-                    host.command(&format!("tp @a[team={key},tag=!{SPREAD_TAG}] {name}"));
-                }
-                for (_, name) in &reps {
-                    host.command(&format!("tag {name} remove {SPREAD_TAG}"));
+        if self.options.spread.is_some() && self.rules.spawn_distance > 0 {
+            self.spread_teams(host, players);
+        }
+        for key in self.teams.teams() {
+            for member in self.teams.members(key) {
+                if let Some(player) = players.iter().find(|player| player.uuid == member) {
+                    round::set_spawn_here(host, &player.name);
                 }
             }
         }
@@ -2347,19 +2291,15 @@ impl Session {
             .teams()
             .into_iter()
             .flat_map(|key| self.teams.members(key))
-            .filter(|&member| !players.iter().any(|player| player.uuid == member))
+            .filter(|uuid| !players.iter().any(|player| player.uuid == *uuid))
             .collect();
+        // The new day of the new round (`GameRuleController`: the overworld's time is 0 as play begins).
+        host.command("time set 0");
         for player in &players {
-            host.clear_advancements(player.uuid, &player.name);
+            self.reset_player(host, player.uuid, &player.name);
             if self.teams.team_of(player.uuid).is_some() {
                 host.command(&format!("gamemode survival {}", player.name));
-                if self.rules.elytra {
-                    // Tagged so it does not count on the card (`ElytraService`, `NBT_BINGO_IGNORE`).
-                    host.command(&format!("give {} elytra[custom_data={{bingo_ignore:1b}}]", player.name));
-                }
-                for command in self.rules.kit.give_commands(&player.name) {
-                    host.command(&command);
-                }
+                self.equip_player(host, &player.name);
             } else {
                 host.command(&format!("gamemode spectator {}", player.name));
             }
@@ -2492,11 +2432,8 @@ impl Session {
                 Event::Ended { winner } => self.announce_end(host, winner),
                 Event::Reset => self.reset_round(host),
                 Event::Resumed => {
+                    self.resume_modes(host);
                     send_all(host, self.game_status());
-                    for player in host.players() {
-                        let mode = if self.teams.team_of(player.uuid).is_some() { "survival" } else { "spectator" };
-                        host.command(&format!("gamemode {mode} {}", player.name));
-                    }
                     host.broadcast_line(&texts::game_continues());
                 }
             }
@@ -2581,7 +2518,7 @@ impl Session {
         // The ended game is kept for a restart, as the original's saved Postgame.
         self.save_playing(host);
         for player in host.players() {
-            host.command(&format!("gamemode {} {}", self.postgame_mode(player.uuid), player.name));
+            self.postgame_mode(host, player.uuid, &player.name);
             self.send_game_over(host, player.uuid, false);
         }
         self.send_vote_updates(host);
@@ -2654,6 +2591,7 @@ impl Session {
     /// Back to Pregame: the card, the progress and the ready flags go; the teams stay, but the server's team list drops
     /// the teams the start added.
     fn reset_round(&mut self, host: &mut dyn ServerHost) {
+        self.missed_start.clear();
         self.thaw_players(host);
         self.send_to_lobby(host);
         self.hide_boss_bars(host);
@@ -2665,8 +2603,14 @@ impl Session {
         }
         send_all(host, wire::game_reset());
         send_all(host, wire::card_reset());
-        // Back in PREGAME: adventure mode for everyone (`PlayerController.updateGameMode`).
+        // `card_reset` leaves the cards on the client's HUD; showing no card takes the last round's one away, as the
+        // original's new card list on entering PREGAME does (`BingoMapController`).
+        send_all(host, wire::display_cards_all(&[]));
+        // Back in PREGAME: everyone is reset and in adventure mode (`PlayerController.updateGameMode`). The lobby book
+        // goes with the inventory, so it is given again.
         for player in host.players() {
+            self.reset_player(host, player.uuid, &player.name);
+            self.books_given.remove(&player.uuid);
             host.command(&format!("gamemode adventure {}", player.name));
         }
         self.cards.clear();
@@ -3403,7 +3347,10 @@ impl Session {
         };
         // `/join spectators` (JoinCommand.SPECTATORS) is the spectator command.
         if team == "spectators" {
-            return self.become_spectator(host, Some(player));
+            return match self.game.status() {
+                GameStatus::Playing => self.leave_to_spectate(host, player),
+                _ => self.become_spectator(host, Some(player)),
+            };
         }
         if self.game.status() == GameStatus::Playing {
             return self.join_midgame(host, player, team);
@@ -3585,32 +3532,6 @@ impl Session {
         };
         host.append_line(HISTORY_FILE, &store::entry_to_line(&entry));
         self.history.push(entry);
-    }
-
-    /// `join <team>` while the game runs: allowed only for a spectator (or a player with no team) and only onto a team
-    /// that already plays. The player becomes a survival player at their team's spawn.
-    fn join_midgame(&mut self, host: &mut dyn ServerHost, player: u128, team: &str) -> String {
-        if self.teams.team_of(player).is_some() {
-            return "Teams can be changed only before the game starts.".to_string();
-        }
-        let key = format!("bingo_{}", team.to_lowercase().trim_start_matches("bingo_"));
-        if !self.progress.contains_key(&key) {
-            return format!("{} is not playing in this game.", team_name(&key));
-        }
-        let teammate = self.teams.members(&key).into_iter().find_map(|member| host.players().into_iter().find(|p| p.uuid == member));
-        if let Err(error) = self.teams.join(player, &key) {
-            return error;
-        }
-        let name = player_name(host, player);
-        host.command(&format!("team join {key} {name}"));
-        host.command(&format!("gamemode survival {name}"));
-        if let Some(teammate) = teammate {
-            host.command(&format!("tp {name} {}", teammate.name));
-        }
-        self.send_round(host, player);
-        self.save_playing(host);
-        let name = player_name(&*host, player);
-        self.say(texts::joined_team(&name, team_name(&key)))
     }
 
     /// `/bingo reroll`: a new seed for the card the game will start with, drawn from the shuffle generator. Only before the

@@ -77,7 +77,9 @@ impl FakeHost {
     }
 
     fn clears(&self) -> Vec<String> {
-        let mut clears: Vec<String> = self.commands.iter().filter(|c| c.starts_with("clear ")).cloned().collect();
+        // A bare `clear <name>` is the round's reset of a player, not a taken item.
+        let taken = |c: &&String| c.starts_with("clear ") && c.split(' ').count() > 2;
+        let mut clears: Vec<String> = self.commands.iter().filter(taken).cloned().collect();
         clears.sort();
         clears
     }

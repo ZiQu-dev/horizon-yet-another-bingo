@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 fn every_line() -> Vec<Line> {
     vec![
+        texts::join_game_started(),
         texts::item_captured("Ada", "copper_torch", "item.minecraft.copper_torch".to_owned()),
         texts::objective_captured("Ada", "Own a diamond"),
         texts::scored_line("Red", "2 lines"),

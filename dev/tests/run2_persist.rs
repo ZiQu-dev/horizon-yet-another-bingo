@@ -21,11 +21,15 @@ struct FakeHost {
     online: Vec<Player>,
     sent: Vec<(u128, String, Vec<u8>)>,
     commands: Vec<String>,
+    operators: Vec<u128>,
     files: HashMap<String, String>,
     warnings: Vec<String>,
 }
 
 impl ServerHost for FakeHost {
+    fn is_operator(&self, player: u128) -> bool {
+        self.operators.contains(&player)
+    }
     fn send(&mut self, player: u128, path: &str, payload: Vec<u8>) {
         self.sent.push((player, path.to_string(), payload));
     }
@@ -186,6 +190,8 @@ fn a_restart_right_after_the_start_keeps_every_team_in_the_game() {
 
     let (mut session, mut host) = restart(host);
     join(&mut session, &mut host, CAROL);
+    // Only an operator joins a running game (`JoinCommand`).
+    host.operators.push(CAROL);
     assert!(run(&mut session, &mut host, Some(CAROL), "join blue").contains("Blue"), "blue still plays");
 }
 
@@ -334,7 +340,6 @@ fn a_player_who_leaves_frozen_and_returns_during_play_is_free_in_survival_with_t
         "effect clear Bob minecraft:slowness",
         "effect clear Bob minecraft:jump_boost",
         "gamemode survival Bob",
-        "give Bob elytra",
         "give Bob minecraft:diamond 4",
     ] {
         assert!(has(&bob, line), "{line} in {bob:?}");
@@ -360,7 +365,7 @@ fn the_players_who_missed_the_start_are_remembered_over_a_restart() {
     join(&mut session, &mut host, ALICE);
     host.commands.clear();
     join(&mut session, &mut host, BOB);
-    assert!(has(&host.commands, "give Bob elytra"), "{:?}", host.commands);
+    assert!(has(&host.commands, "clear Bob") && has(&host.commands, "recipe give Bob *"), "{:?}", host.commands);
 }
 
 #[test]
