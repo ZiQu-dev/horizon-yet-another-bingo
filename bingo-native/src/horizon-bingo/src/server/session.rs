@@ -1860,6 +1860,8 @@ impl Session {
         for player in &players {
             if self.teams.team_of(player.uuid).is_some() {
                 host.command(&format!("gamemode survival {}", player.name));
+                let verb = if self.rules.unlock_recipes { "give" } else { "take" };
+                host.command(&format!("recipe {verb} {} *", player.name));
                 for command in self.rules.kit.give_commands(&player.name) {
                     host.command(&command);
                 }

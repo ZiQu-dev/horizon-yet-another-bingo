@@ -9,6 +9,8 @@ use horizon_bingo::update_card_tiles::CardTilesPacket;
 
 use horizon_bingo::server::game::GameOptions;
 use horizon_bingo::server::host::ServerHost;
+use horizon_bingo::server::lobby_scene::{self, Click, PanelPage};
+use horizon_bingo::server::menu::{self, Action, Outcome, Page, View};
 use horizon_bingo::server::ready::ReadyOptions;
 use horizon_bingo::server::session::{Session, SessionOptions};
 use horizon_bingo::server::types::Player;
@@ -260,4 +262,107 @@ fn the_starting_kit_comes_back_after_a_death_unless_the_inventory_is_kept() {
     run(&mut session, &mut host, "keepinventory on");
     session.on_respawn(&mut host, ALICE);
     assert_eq!(host.take_commands(), Vec::<String>::new());
+}
+
+/// A player's way to a feature: the panel's tile opens the page, a click on the slot yields the command.
+fn click_slot(session: &mut Session, host: &mut FakeHost, page: &Page, slot: usize) {
+    let rules = session.rules().clone();
+    let view = View { rules: &rules, pregame: session.is_pregame(), operator: true };
+    let Outcome::Run(line) = menu::click(page, slot, &view) else { panic!("slot {slot} of {page:?} runs nothing") };
+    session.command(host, Some(ALICE), &line);
+}
+
+/// The point of the panel's wall that hits the tile.
+fn panel_click(wanted: Click) -> Click {
+    for x in -48..58 {
+        for y in 164..188 {
+            let point = [f64::from(x) / 10.0 + 0.05, f64::from(y) / 10.0 + 0.05, -4.95];
+            let block = [point[0].floor() as i32, point[1].floor() as i32, -6];
+            if lobby_scene::click_at(block, point) == Some(wanted) {
+                return wanted;
+            }
+        }
+    }
+    panic!("no tile of the panel gives {wanted:?}");
+}
+
+#[test]
+fn every_features_slot_clicked_from_the_panel_takes_effect_in_the_round() {
+    assert_eq!(panel_click(Click::Open(PanelPage::Features)), Click::Open(PanelPage::Features));
+    let (mut session, mut host) = lobby(Some((0, 1000)));
+    run(&mut session, &mut host, "kit add bread 1");
+    let page = Page::Features;
+    // PvP off, keep inventory on, elytra on, night vision on, the kit cleared, 100 chunks, no preview, no recipes.
+    for slot in [0, 1, 2, 3, 4, 8, 9, 10] {
+        click_slot(&mut session, &mut host, &page, slot);
+    }
+    let rules = session.rules();
+    assert!(!rules.pvp && rules.keep_inventory && rules.elytra && rules.night_vision);
+    assert!(rules.kit.is_empty() && !rules.preview_card && !rules.unlock_recipes);
+    assert_eq!(rules.spawn_distance, 100);
+    host.take_commands();
+    start(&mut session, &mut host);
+    ticks(&mut session, &mut host, 5);
+    assert_eq!((host.rules["pvp"], host.rules["keep_inventory"]), (false, true));
+    let commands = host.take_commands();
+    for expected in [
+        "spreadplayers 0 0 1600 3200 false @a[tag=bingo_spread]",
+        "recipe take Alice *",
+        "effect give Alice night_vision infinite 0 true",
+    ] {
+        assert!(commands.iter().any(|line| line == expected), "{expected}: {commands:?}");
+    }
+    assert!(commands.iter().any(|line| line.contains("armor.chest with minecraft:elytra")), "{commands:?}");
+    assert!(!commands.iter().any(|line| line.contains("bread")), "{commands:?}");
+}
+
+#[test]
+fn recipes_are_unlocked_at_the_start_by_default() {
+    let (mut session, mut host) = lobby(None);
+    host.take_commands();
+    start(&mut session, &mut host);
+    assert!(host.take_commands().contains(&"recipe give Alice *".to_string()));
+}
+
+#[test]
+fn more_and_customize_open_pages_whose_every_slot_works_and_back_returns() {
+    for (tile, page) in [(PanelPage::Goal, Page::Goal), (PanelPage::Items, Page::Items), (PanelPage::Features, Page::Features)] {
+        panel_click(Click::Open(tile));
+        let (mut session, mut host) = lobby(None);
+        let rules = session.rules().clone();
+        let view = View { rules: &rules, pregame: true, operator: true };
+        assert_eq!(menu::click(&page, menu::BACK_SLOT, &view), Outcome::Show(Page::Root));
+        assert_eq!(menu::click(&page, menu::CLOSE_SLOT, &view), Outcome::Close);
+        for (index, slot) in menu::slots(&page, &view) {
+            let Action::Run(line) = slot.action else { continue };
+            let before = (session.rules().clone(), session.time_limit_minutes());
+            let reply = session.command(&mut host, Some(ALICE), &line);
+            let after = (session.rules().clone(), session.time_limit_minutes());
+            let selected = slot.lore.iter().any(|l| l == "Selected.") || line == "timelimit off";
+            assert!(selected || before != after, "slot {index} of {page:?} `{line}` changed nothing: {reply}");
+        }
+    }
+}
+
+/// The More... page's choices, then a round: two cards to win, the round ending when two teams have won.
+#[test]
+fn win_condition_and_end_when_chosen_on_the_more_page_rule_the_round() {
+    let (mut session, mut host) = lobby(None);
+    // Slot 19: two cards. Slot 16: two teams win.
+    click_slot(&mut session, &mut host, &Page::Goal, 19);
+    click_slot(&mut session, &mut host, &Page::Goal, 16);
+    // Slot 25: do nothing on a stalemate. With "end game" the original ends here too: once Red leaves the first card,
+    // Blue alone cannot make up the two teams the end rule needs (`ScoreService.isStalemate`, `requiredTeams`).
+    click_slot(&mut session, &mut host, &Page::Goal, 25);
+    start(&mut session, &mut host);
+    ticks(&mut session, &mut host, 5);
+    find_row(&mut session, &mut host, ALICE);
+    ticks(&mut session, &mut host, 5);
+    find_row(&mut session, &mut host, ALICE);
+    assert!(playing(&mut session, &mut host), "one team of two has won both cards");
+    ticks(&mut session, &mut host, 5);
+    find_row(&mut session, &mut host, BOB);
+    ticks(&mut session, &mut host, 5);
+    find_row(&mut session, &mut host, BOB);
+    assert!(!playing(&mut session, &mut host), "the second team's two cards end the round");
 }

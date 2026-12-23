@@ -44,7 +44,9 @@ const OP_LEVEL: u8 = 2;
 const SHORTCUTS: [&str; 3] = ["join", "ready", "spectator"];
 /// The usages the mod registers, each with a line that parses to what it runs. The operator level comes from
 /// `commands::requires_op`, so the rule lives in one place.
-const USAGES: [(&str, &str); 53] = [
+const USAGES: [(&str, &str); 55] = [
+    ("bingo unlockrecipes <state:word>", "unlockrecipes on"),
+    ("bingo options preview_card <state:word>", "options preview_card on"),
     ("bingo status", "status"),
     ("bingo book", "book"),
     ("bingo help", "help"),

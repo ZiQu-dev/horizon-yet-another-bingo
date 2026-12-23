@@ -37,6 +37,9 @@ pub const ROOT_TEAMS_MORE_SLOT: usize = 16;
 pub const ROOT_SHUFFLE_SLOT: usize = 11;
 /// The root page's reset defaults slot: every rule back to its default.
 pub const ROOT_DEFAULTS_SLOT: usize = 24;
+/// The Features page's preview card and unlock recipes toggles (the original's other two feature tiles).
+pub const PREVIEW_CARD_SLOT: usize = 9;
+pub const UNLOCK_RECIPES_SLOT: usize = 10;
 /// The spawn distances the Features page offers, in chunks.
 pub const SPAWN_DISTANCES: [u32; 4] = [10, 25, 50, 100];
 /// The reply of a successful `start`, as the session gives it.
@@ -690,6 +693,28 @@ fn features(view: &View) -> Vec<(usize, Slot)> {
             ),
         ),
         at(4, kit_slot(view)),
+        at(
+            PREVIEW_CARD_SLOT,
+            toggle(
+                view,
+                "minecraft:filled_map",
+                "Preview card",
+                "Players on no team see the card in the lobby.",
+                rules.preview_card,
+                "options preview_card",
+            ),
+        ),
+        at(
+            UNLOCK_RECIPES_SLOT,
+            toggle(
+                view,
+                "minecraft:knowledge_book",
+                "Unlock recipes",
+                "Team players start the round knowing every recipe.",
+                rules.unlock_recipes,
+                "unlockrecipes",
+            ),
+        ),
     ];
     for (offset, chunks) in SPAWN_DISTANCES.into_iter().enumerate() {
         let name = format!("Spawn distance: {chunks} chunks");
