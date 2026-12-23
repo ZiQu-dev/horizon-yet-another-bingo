@@ -198,6 +198,8 @@ pub struct ScreenState {
     /// `screenInterpolation`: the value the layout uses. It changes only on frames where [`Interp::update`] said so.
     pub screen_interpolation: f32,
     pub interp: Interp,
+    /// A frame has shown a game over (the Kotlin's `gameOver != null`): the screen closes when the state loses it.
+    pub had_game_over: bool,
 }
 
 /// What [`ScreenState::frame`] found out.
@@ -361,6 +363,7 @@ impl ScreenState {
             client_selected: None,
             primary_title: None,
             primary_active: true,
+            had_game_over: false,
             screen_interpolation: 0.0,
             interp: Interp::new(0.0, 1.0, ANIM_MS, now_ms, Easing::ExpOut),
         }
@@ -408,7 +411,8 @@ impl ScreenState {
     /// One frame's bookkeeping, in the order `BingoHudScreen.render` does it.
     pub fn frame(&mut self, view: &MainView<'_>) -> Frame {
         let now = view.now_ms;
-        if view.game_over.is_some() && !view.state_has_game_over {
+        self.had_game_over |= view.game_over.is_some();
+        if self.had_game_over && !view.state_has_game_over {
             self.request_close(now);
         }
         let relayout = self.interp.update(now);

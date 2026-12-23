@@ -725,3 +725,16 @@ fn both_tab_labels_are_white_with_a_shadow_and_the_open_one_sits_3_px_higher() {
     assert_eq!(plain_label(&d, "Cards"), (187.0, 10.0, 0xffff_ffff, true));
     assert_eq!(plain_label(&d, "Scores"), (370.0, 8.0, 0xffff_ffff, true));
 }
+
+#[test]
+fn an_end_screen_closes_when_its_game_over_is_cleared() {
+    let go = game_over(1, EndScreenTab::Cards);
+    let mut ended = ScreenState::open(0, EndScreenTab::Cards, false);
+    ended.frame(&view(0, Some(&go), None));
+    ended.frame(&view(50, None, None));
+    assert!(ended.closing);
+    // A card screen that never had a game over stays open.
+    let mut playing = ScreenState::open(0, EndScreenTab::Cards, true);
+    playing.frame(&view(0, None, None));
+    assert!(!playing.closing);
+}
