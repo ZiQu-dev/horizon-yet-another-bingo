@@ -148,7 +148,7 @@ fn dump(channel: &str, data: &[u8]) {
 enum Op {
     Fill { rect: [f32; 4], argb: u32 },
     Quad { points: [[f32; 2]; 4], argb: u32 },
-    Text { text: String, at: [f32; 2], argb: u32, shadow: bool },
+    Text { text: String, at: [f32; 2], argb: u32, shadow: bool, scale: f32 },
     Sprite { src: [f32; 4], dst: [f32; 4], tint: u32 },
     Item { key: ItemKey, at: [f32; 2], size: f32 },
     NineSlice { sprite: String, rect: [f32; 4], argb: u32 },
@@ -181,7 +181,7 @@ impl Draw {
             match op {
                 Op::Fill { rect, argb } => out.fill(rect, argb),
                 Op::Quad { points, argb } => out.quad(points, argb),
-                Op::Text { text, at, argb, shadow } => out.text(&text, at, argb, shadow),
+                Op::Text { text, at, argb, shadow, scale } => out.text_scaled(&text, at, argb, shadow, scale),
                 Op::Sprite { src, dst, tint } => {
                     let _ = out.sprite(MOD_IMAGE_SPRITE, src, dst, Some(tint));
                 }
@@ -495,8 +495,6 @@ impl<'a> ReadOnly<'a> {
     }
 }
 
-// PORT-GAP: `draw_text_xf` is not overridden, so the crate's default places text by its anchor and offset but draws it
-// upright and unscaled: the text's rotation and scale are lost (the new draw context has no transform).
 impl BingoHost for ReadOnly<'_> {
     fn send_to_server(&mut self, _: &str, _: &[u8]) -> Result<(), String> {
         Err("read-only host".into())
@@ -510,7 +508,16 @@ impl BingoHost for ReadOnly<'_> {
             at: [x as f32, y as f32],
             argb: text_argb(color),
             shadow,
+            scale: 1.0,
         });
+    }
+    // PORT-GAP: the draw context scales text but cannot turn it, so a turned text is placed by its turned corner and
+    // drawn upright.
+    fn draw_text_xf(&mut self, text: &str, anchor: (f32, f32), offset: (f32, f32), scale: f32, rotation: f32, color: Argb, shadow: bool) {
+        let (sx, sy) = (offset.0 * scale, offset.1 * scale);
+        let (s, c) = rotation.sin_cos();
+        let at = [anchor.0 + c * sx - s * sy, anchor.1 + s * sx + c * sy];
+        self.draw.ops.push(Op::Text { text: text.to_owned(), at, argb: text_argb(color), shadow, scale });
     }
     fn text_width(&self, text: &str) -> i32 {
         cached_width(self.host, text)
