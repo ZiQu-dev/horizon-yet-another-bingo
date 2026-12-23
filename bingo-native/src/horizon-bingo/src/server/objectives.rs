@@ -24,6 +24,7 @@ use std::sync::OnceLock;
 use serde_json::{json, Value};
 
 use super::card_gen::Pool;
+use super::hidden_consume::TileView;
 use super::host::ServerHost;
 use super::pool;
 use super::types::{Card, CARD_SQUARES, FREE_SPACE};
@@ -250,6 +251,30 @@ pub fn update_team(
     newly
 }
 
+/// The items a player needs to hold for the square to count as seen by their team (`teamsSeen`): the item of an item
+/// square, any entry of a list square, and what an inverse square forbids. A statistic or an advancement is seen only
+/// once it is achieved (`ItemObjectiveManager`, `SomeOfObjectiveManager`, `InverseObjectiveManager`).
+pub fn seen_items(objective: &Objective, tags: &Tags) -> Vec<String> {
+    match objective {
+        Objective::Item { item } => vec![item.clone()],
+        Objective::OneOf { entries, .. } | Objective::AllOf { entries, .. } => expand(entries, tags),
+        Objective::Inverse { of, .. } => seen_items(of, tags),
+        Objective::Stats { .. } | Objective::Advancement { .. } => Vec::new(),
+    }
+}
+
+/// The items consume items takes, one each, from a player holding `held` who captured the square: the item, the first
+/// held entry of a one-of, every entry of an all-of; nothing for the other kinds (`getInnerCapturedObjectives`).
+pub fn consumed_items(objective: &Objective, held: &HashMap<String, u32>, tags: &Tags) -> Vec<String> {
+    let holds = |item: &String| held.get(item).is_some_and(|&count| count >= 1);
+    match objective {
+        Objective::Item { item } => Some(item.clone()).filter(holds).into_iter().collect(),
+        Objective::OneOf { entries, .. } => expand(entries, tags).into_iter().find(holds).into_iter().collect(),
+        Objective::AllOf { entries, .. } => expand(entries, tags).into_iter().filter(holds).collect(),
+        Objective::Inverse { .. } | Objective::Stats { .. } | Objective::Advancement { .. } => Vec::new(),
+    }
+}
+
 /// The name of an objective for a tile's id and a `not` tile's text.
 pub fn describe(objective: &Objective) -> String {
     match objective {
@@ -370,13 +395,33 @@ pub fn card_from_objectives(
     tags: &Tags,
     should_notify: bool,
 ) -> Result<(&'static str, Vec<u8>), String> {
+    card_from_objectives_seen(team, squares, found, &[], item_id, tags, should_notify)
+}
+
+/// [`card_from_objectives`] for a viewer who may not see every square: a square whose view is hidden is sent hidden
+/// (hidden-items mode). A square with no view is shown.
+pub fn card_from_objectives_seen(
+    team: &str,
+    squares: &[Square],
+    found: &[usize],
+    views: &[TileView],
+    item_id: &dyn Fn(&str) -> Option<i32>,
+    tags: &Tags,
+    should_notify: bool,
+) -> Result<(&'static str, Vec<u8>), String> {
     if squares.len() != CARD_SQUARES {
         return Err(format!("a card has {CARD_SQUARES} squares, not {}", squares.len()));
     }
     let tiles = squares
         .iter()
         .enumerate()
-        .map(|(index, square)| (index as i32, to_tile(team, square, index, found.contains(&index), item_id, tags)))
+        .map(|(index, square)| {
+            let tile = match views.get(index) {
+                Some(view) if view.hidden => wire::hidden_tile(view.tier),
+                _ => to_tile(team, square, index, found.contains(&index), item_id, tags),
+            };
+            (index as i32, tile)
+        })
         .collect();
     let packet = CardTilesPacket { team_key: Some(team.to_owned()), tiles, should_notify };
     let mut writer = Writer::default();

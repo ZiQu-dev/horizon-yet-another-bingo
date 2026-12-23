@@ -632,6 +632,7 @@ impl Session {
                 host.command(&format!("gamemode {} {}", self.postgame_mode(player.uuid), player.name));
                 self.send_round(host, player.uuid);
                 self.send_game_over(host, player.uuid, true);
+                self.send_postgame_cards(host, player.uuid);
                 self.send_vote_updates(host);
             }
             GameStatus::Starting => {
@@ -796,6 +797,7 @@ impl Session {
         if items.is_empty() && lost.is_empty() {
             if newly_seen && self.rules.hidden_consume.hidden_items {
                 self.send_tiles_after_find(host, &team);
+                self.save_playing(host);
             }
             return;
         }
@@ -888,20 +890,6 @@ impl Session {
             let own = self.teams.team_of(player.uuid);
             for (_, is_winner) in completed.iter().filter(|(team, _)| own == Some(team.as_str())) {
                 send(host, player.uuid, wire::card_completed(*is_winner));
-            }
-        }
-    }
-
-    /// A chat line about a find, for the players who keep `itemMessages` on (the default). It is one broadcast when
-    /// everyone does.
-    fn announce_find(&self, host: &mut dyn ServerHost, line: &texts::Line) {
-        let wants = |uuid: u128| self.settings.get(&uuid).map_or(true, |settings| settings.item_messages);
-        let players = host.players();
-        if players.iter().all(|player| wants(player.uuid)) {
-            host.broadcast_line(line);
-        } else {
-            for player in players.iter().filter(|player| wants(player.uuid)) {
-                host.tell_line(player.uuid, line);
             }
         }
     }
@@ -1045,6 +1033,7 @@ impl Session {
             self.announce_finished(host, &newly);
             let completed: Vec<(String, bool)> = newly.iter().map(|team| (team.clone(), true)).collect();
             self.send_card_completed(host, &completed);
+            self.reveal_finished(host, &newly);
         }
         if ends {
             self.end_game(host, self.reached.first().cloned());
@@ -1070,6 +1059,15 @@ impl Session {
             host.tell_spans(player.uuid, std::slice::from_ref(&wait));
             if host.is_operator(player.uuid) {
                 host.tell_spans(player.uuid, std::slice::from_ref(&operator));
+            }
+        }
+    }
+
+    /// With hidden items, a team that has finished sees its whole card at once.
+    fn reveal_finished(&self, host: &mut dyn ServerHost, teams: &[String]) {
+        if self.rules.hidden_consume.hidden_items {
+            for team in teams {
+                self.send_tiles_after_find(host, team);
             }
         }
     }
@@ -1157,7 +1155,10 @@ impl Session {
             .filter(|round| round.completed.len() > self.completions.get(&round.key).map_or(0, Vec::len))
             .filter_map(|round| round.completed.last().map(|done| (round.key.clone(), done.is_winner)))
             .collect();
+        let reached_before = self.reached.len();
         let changed = self.apply_rounds(rounds);
+        let newly_finished = self.reached.get(reached_before..).unwrap_or_default().to_vec();
+        self.reveal_finished(host, &newly_finished);
         for team in &changed {
             self.send_new_card(host, team);
         }
@@ -1712,6 +1713,14 @@ impl Session {
                 },
                 "card mode",
             ),
+            Command::CardModeToggle(mode) => {
+                let flags = self.rules.hidden_consume;
+                let on = match mode {
+                    CardMode::HiddenItems => !flags.hidden_items,
+                    CardMode::ConsumeItems => !flags.consume_items,
+                };
+                self.run(host, player, Command::CardMode(mode, on))
+            }
             Command::EndWhen(end_when) => self.set_rule(host, |rules| rules.end_when = end_when, "end condition"),
             Command::Toggle(toggle, on) => self.set_rule(host, |rules| rules.set_toggle(toggle, on), "setting"),
             Command::SpawnDistance(chunks) => self.set_rule(host, |rules| rules.spawn_distance = chunks, "spawn distance"),
@@ -2191,8 +2200,27 @@ impl Session {
     /// What a player gets to see the game: every team with online members, the tiles of their own team (none for a
     /// spectator), the open card and the score of every team.
     fn send_round(&self, host: &mut dyn ServerHost, player: u128) {
-        let players = host.players();
         let own = self.teams.team_of(player);
+        self.send_card_display(host, player, own);
+
+        match own {
+            Some(team) => {
+                if let Some(tiles) = self.tiles_for(&*host, team, false) {
+                    send(host, player, tiles);
+                }
+            }
+            None => self.send_every_card(host, player),
+        }
+        send(host, player, wire::open_card(own));
+        for key in self.teams.teams() {
+            send(host, player, wire::score_update(own == Some(key), key, self.score(key)));
+        }
+    }
+
+    /// The card headers of every team with online members: only `own`'s card for a player of that team, every card for
+    /// `None`.
+    fn send_card_display(&self, host: &mut dyn ServerHost, player: u128, own: Option<&str>) {
+        let players = host.players();
         let view: Vec<(&str, &str, &str, Vec<Player>)> = self
             .teams
             .teams()
@@ -2209,16 +2237,12 @@ impl Session {
             })
             .collect();
         send(host, player, wire::display_cards_all(&view));
+    }
 
-        if let Some(team) = own {
-            if let Some(tiles) = self.tiles_for(&*host, team, false) {
-                send(host, player, tiles);
-            }
-        }
-        send(host, player, wire::open_card(own));
-        for key in self.teams.teams() {
-            send(host, player, wire::score_update(own == Some(key), key, self.score(key)));
-        }
+    /// After the game one player views every team's card, with every square shown.
+    fn send_postgame_cards(&self, host: &mut dyn ServerHost, player: u128) {
+        self.send_card_display(host, player, None);
+        self.send_every_card(host, player);
     }
 
     /// The end screen's vote options to everyone online (Postgame): the primary button's text and the More list.
@@ -2367,15 +2391,9 @@ impl Session {
             self.send_game_over(host, player.uuid, false);
         }
         self.send_vote_updates(host);
-        // Postgame shows every square, so each team's card is sent again with nothing hidden.
-        if self.rules.hidden_consume.hidden_items {
-            for player in host.players() {
-                if let Some(team) = self.teams.team_of(player.uuid) {
-                    if let Some(tiles) = self.tiles_for(&*host, team, false) {
-                        send(host, player.uuid, tiles);
-                    }
-                }
-            }
+        // After the game everyone views every card, with nothing hidden.
+        for player in host.players() {
+            self.send_postgame_cards(host, player.uuid);
         }
         self.send_end_summary(host);
     }
@@ -2600,7 +2618,8 @@ impl Session {
             let none: &[usize] = &[];
             let found = self.progress.get(viewer).map_or(none, |progress| progress.found.as_slice());
             let item_id = |item: &str| host.item_numeric_id(item);
-            let tiles = objectives::card_from_objectives(viewer, &squares, found, &item_id, &objectives::Tags::new(), should_notify).ok()?;
+            let views = self.views_for(Some(viewer));
+            let tiles = objectives::card_from_objectives_seen(viewer, &squares, found, &views, &item_id, &objectives::Tags::new(), should_notify).ok()?;
             return Some(if self.rules.mode.lockout() { lock_tiles(tiles, viewer, &self.found_on(index)) } else { tiles });
         }
         let found = self.found_on(index);
@@ -2652,6 +2671,19 @@ impl Session {
         let mut found = before.clone();
         let inventory_mode = self.rules.mode.inventory();
         let tags = objectives::Tags::new();
+        let holding: Vec<usize> = squares
+            .iter()
+            .enumerate()
+            .filter(|(_, square)| {
+                let items = objectives::seen_items(&square.objective, &tags);
+                members.iter().filter_map(|member| self.held.get(member)).any(|held| items.iter().any(|item| held.get(item).is_some_and(|&count| count >= 1)))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let seen = self.seen.entry(team.to_string()).or_default();
+        let seen_before = seen.len();
+        hidden_consume::record_seen(seen, &holding);
+        let newly_seen = seen.len() != seen_before;
         if self.objective_runtime.len() <= index {
             self.objective_runtime.resize_with(index + 1, Runtime::default);
         }
@@ -2671,6 +2703,10 @@ impl Session {
         };
         found.retain(|square| !newly.contains(square) || claimed.contains(square));
         if found == before {
+            if newly_seen && self.rules.hidden_consume.hidden_items {
+                self.send_tiles_after_find(host, team);
+                self.save_playing(host);
+            }
             return;
         }
         let removed: Vec<usize> = before.iter().filter(|square| !found.contains(square)).copied().collect();
@@ -2680,8 +2716,18 @@ impl Session {
         self.captures.lost(team, &removed);
         let name = player_name(&*host, who);
         for square in &claimed {
+            // Consume items: from the member whose report found the square, else from one who holds its items.
+            let taker = finder.iter().chain(&members).find_map(|member| {
+                let held = self.held.get(member)?;
+                let items = objectives::consumed_items(&squares[*square].objective, held, &tags);
+                (!items.is_empty()).then(|| (*member, held, items))
+            });
+            if let Some((member, held, items)) = taker {
+                let from = player_name(&*host, member);
+                self.queue_consume(host, &from, held, &items);
+            }
             let label = objectives::describe(&squares[*square].objective);
-            self.announce_find(host, &texts::objective_captured(&name, &label));
+            self.announce_item(host, team, &texts::objective_captured(&name, &label), &texts::hidden_item_captured(&name));
         }
         self.send_tiles_after_find(host, team);
         self.send_lost(host, team, removed.len());
@@ -2753,9 +2799,26 @@ impl Session {
     /// After a find: each player on a team gets the tiles of their team. Only the members of the finding team are told.
     fn send_tiles_after_find(&self, host: &mut dyn ServerHost, finder: &str) {
         for player in host.players() {
-            let Some(team) = self.teams.team_of(player.uuid) else { continue };
+            let Some(team) = self.teams.team_of(player.uuid) else {
+                for key in self.teams.teams() {
+                    if let Some(tiles) = self.tiles_for(&*host, key, key == finder) {
+                        send(host, player.uuid, tiles);
+                    }
+                }
+                continue;
+            };
             if let Some(tiles) = self.tiles_for(&*host, team, team == finder) {
                 send(host, player.uuid, tiles);
+            }
+        }
+    }
+
+    /// Every team's card to one player, each as its own team sees it: what a player on no team watches during play, and
+    /// everyone after the game (`CardViewService.isViewingSpectatorCards`).
+    fn send_every_card(&self, host: &mut dyn ServerHost, player: u128) {
+        for key in self.teams.teams() {
+            if let Some(tiles) = self.tiles_for(&*host, key, false) {
+                send(host, player, tiles);
             }
         }
     }
@@ -3484,7 +3547,10 @@ fn lock_tiles(
             continue;
         }
         tile.is_locked = true;
-        tile.team_keys = others;
+        // A hidden square shows the lock without saying who holds it, as `card_tiles_locked` does.
+        if !tile.is_hidden {
+            tile.team_keys = others;
+        }
     }
     (path, crate::buf::encode(|w| packet.write(w).expect("update_card_tiles: a tile fails to write")))
 }

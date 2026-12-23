@@ -388,20 +388,7 @@ pub fn card_tiles_locked(
                 && objective.item != FREE_SPACE
                 && found_by.iter().any(|entry| entry.0 != viewer_team && entry.1.contains(&index));
             let tile = if view.hidden {
-                CardTile {
-                    id: None,
-                    image: CardTileImage::default(),
-                    image_list: vec![],
-                    action: CardTileAction::None,
-                    item_tier: view.tier,
-                    name: None,
-                    lore: vec![],
-                    is_hidden: true,
-                    is_locked,
-                    is_flashing: false,
-                    progress: 0.0,
-                    team_keys: vec![],
-                }
+                CardTile { is_locked, ..hidden_tile(view.tier) }
             } else {
                 let other_teams: Vec<String> = found_by
                     .iter()
@@ -433,6 +420,24 @@ pub fn card_tiles_locked(
         .collect();
     let packet = CardTilesPacket { team_key: Some(viewer_team.to_owned()), tiles, should_notify };
     ("update_card_tiles", encode(|w| packet.write(w).expect("update_card_tiles: a tile fails to write")))
+}
+
+/// A hidden square: no id, picture, action, name, lore or other teams, and no tier unless one is given.
+pub fn hidden_tile(item_tier: Option<TierLabel>) -> CardTile {
+    CardTile {
+        id: None,
+        image: CardTileImage::default(),
+        image_list: vec![],
+        action: CardTileAction::None,
+        item_tier,
+        name: None,
+        lore: vec![],
+        is_hidden: true,
+        is_locked: false,
+        is_flashing: false,
+        progress: 0.0,
+        team_keys: vec![],
+    }
 }
 
 /// The decoration of a square's picture: a free space has its own frame.
