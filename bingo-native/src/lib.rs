@@ -2,6 +2,7 @@
 //! tested there against a fake host; this file only adapts Horizon's hosts and draw context to the crate's `Host` trait.
 //! Logs a status line to the file named by BINGO_H0_LOG, and only when that variable is set.
 use horizon_bingo::assets::Assets;
+use horizon_bingo::channels::Dir;
 use horizon_bingo::client::BingoClient;
 use horizon_bingo::config::ClientConfig;
 use horizon_bingo::host::{Argb, Host as BingoHost, scale_alpha, text_argb};
@@ -335,8 +336,13 @@ impl BingoHost for Adapter<'_> {
         if channel == horizon_bingo::client::REGISTER_CHANNEL {
             return Ok(());
         }
+        let sent_on = channel
+            .strip_prefix(horizon_bingo::channels::NAMESPACE)
+            .and_then(|rest| rest.strip_prefix(':'))
+            .and_then(client_channel)
+            .unwrap_or_else(|| channel.to_owned());
         self.host
-            .send_payload_to_server(&PayloadId(channel.to_owned()), PayloadBytes(data.to_vec()))
+            .send_payload_to_server(&PayloadId(sent_on), PayloadBytes(data.to_vec()))
             .map(|_| ())
             .map_err(|e| format!("{e:?}"))
     }
@@ -609,8 +615,16 @@ fn width_fn(host: &dyn ClientHost) -> impl Fn(&str) -> i32 + '_ {
     move |s: &str| cached_width(host, s)
 }
 
-/// A raw plugin channel's server side: the mod's own channels reach the session with the channel's full name, from
-/// the player who sent them.
+/// The id a client sends the channel `path` on, when it sends it at all. A raw channel (the original's id) only goes
+/// from the server to a client, so what a client sends is a payload in the mod's own namespace, the only one the API
+/// lets a mod declare one in.
+// PORT-GAP: the original sends these on `yet-another-minecraft-bingo:<path>`, so a client of this port cannot talk to
+// the original's server.
+fn client_channel(path: &str) -> Option<String> {
+    matches!(path, "set_ready" | "set_ready_v2" | "update_settings").then(|| format!("{MOD_ID}:{path}"))
+}
+
+/// The server side of what clients send: the session gets the channel's full name and the player who sent it.
 struct ServerChannel {
     channel: String,
 }
@@ -666,8 +680,15 @@ impl Hooks for Mod {
         let mut channels = payloads.registrar("1");
         for channel in horizon_bingo::channels::CHANNELS.iter() {
             let name = horizon_bingo::channels::id(channel.path);
-            let handler: Arc<dyn IPayloadHandler> = Arc::new(ServerChannel { channel: name.clone() });
-            channels.play_raw(PayloadId(name), Some(handler));
+            // A raw channel only goes from the server to a client: the API refuses a client's send on one. So what a
+            // client sends is declared as a payload of its own, optional so that a client without the mod still joins.
+            if let Some(sent_on) = client_channel(channel.path) {
+                let handler: Arc<dyn IPayloadHandler> = Arc::new(ServerChannel { channel: name.clone() });
+                channels.optional().play_to_server(PayloadId(sent_on), handler);
+            }
+            if channel.dir != Dir::C2s {
+                channels.play_raw(PayloadId(name), None);
+            }
         }
     }
 
