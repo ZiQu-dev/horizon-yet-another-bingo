@@ -51,12 +51,17 @@ const SPREAD_TAG: &str = "bingo_spread";
 const OPTIONS_FILE: &str = "options.json";
 const SETTINGS_FILE: &str = "player-settings.json";
 const HISTORY_FILE: &str = "history.jsonl";
-/// The game in progress, so a server restart does not lose the round. Written when play begins, after each scored
-/// item, after a join during play, after a time limit change and after a resume. Emptied when the game ends or is
-/// reset. Only a Playing snapshot is restored (see [`Session::restore_from_json`]).
+/// The game in progress or just ended, so a server restart does not lose the round (the original saves its whole
+/// state). Written when play begins and then every few seconds, after each scored item, after a join during play, after
+/// a time limit change, after a resume and when the game ends, and at server stop. Emptied when the game is reset. A
+/// Playing or Postgame snapshot is restored.
 const GAME_STATE_FILE: &str = "game-state.json";
 /// Format version of `game-state.json`.
 const GAME_STATE_VERSION: u64 = 1;
+/// Server ticks between two saves of a game in progress (5 s), so a restart loses little of the timer.
+const SAVE_INTERVAL_TICKS: u64 = 100;
+/// The key of `options.json` for the time limit, which is one of the original's saved options.
+const TIME_LIMIT_KEY: &str = "timeLimitSecs";
 /// Milliseconds per server tick, to count the ticks a card has been in play.
 const MS_PER_TICK: i64 = 50;
 /// The command that readies a player up, as the lobby's hint names it.
@@ -186,8 +191,11 @@ pub struct Session {
     reply: Option<Line>,
     /// Whether the events being dispatched come from the start itself (see `countdown_titles`).
     countdown_first: bool,
-    /// The players are held still by the countdown's effects (`lobby_scene::freeze_commands`) and not yet released.
-    frozen: bool,
+    /// The players held still by the countdown's effects (`lobby_scene::freeze_commands`) and not yet released. One who
+    /// is offline when the others are released is released on their return.
+    frozen: BTreeSet<u128>,
+    /// The members of a team who were offline when the round began: they are given the start's things on their return.
+    missed_start: BTreeSet<u128>,
     /// Items each player found this round, for the history and `stats` (see `stats::Captures`).
     captures: Captures,
     /// Each card's objective state (`objectives::Runtime`), indexed like `cards`. Read by a card with objective squares.
@@ -289,7 +297,8 @@ impl Session {
             await_rejoin: false,
             reply: None,
             countdown_first: false,
-            frozen: false,
+            frozen: BTreeSet::new(),
+            missed_start: BTreeSet::new(),
             captures: Captures::default(),
             objective_runtime: Vec::new(),
             held: HashMap::new(),
@@ -314,6 +323,10 @@ impl Session {
         self.loaded = true;
         if let Some(text) = host.read_file(OPTIONS_FILE) {
             self.rules = store::options_from_json(&text);
+            let limit = serde_json::from_str::<Value>(&text).ok().and_then(|value| value.get(TIME_LIMIT_KEY)?.as_i64());
+            if let Some(secs) = limit.and_then(|secs| i32::try_from(secs).ok()).filter(|secs| *secs >= 0) {
+                self.game.set_time_limit(Some(secs));
+            }
         }
         if let Some(text) = host.read_file(SETTINGS_FILE) {
             self.settings = store::settings_from_json(&text);
@@ -328,7 +341,7 @@ impl Session {
             // An empty file is no game (see `clear_saved_game`). Anything else that does not restore is warned once.
             if !text.trim().is_empty() {
                 let restored = match saved_phase(&text) {
-                    Some(GameStatus::Playing) => self.restore_from_json(&text),
+                    Some(GameStatus::Playing | GameStatus::Postgame) => self.restore_from_json(&text),
                     Some(_) => Err("it is not a game in progress".to_string()),
                     // No readable phase: the snapshot parser names what is wrong.
                     None => Err(parse_snapshot(&text).err().unwrap_or_else(|| "no readable phase".to_string())),
@@ -406,6 +419,31 @@ impl Session {
             value["seen"] = json!(seen);
         }
         value["captures"] = self.captures.to_json();
+        // The keys below are written only when they have something to say, so the text of the other rounds does not
+        // change.
+        if !self.missed_start.is_empty() {
+            let missed: Vec<String> = self.missed_start.iter().map(|&player| store::uuid_hex(player)).collect();
+            value["missedStart"] = json!(missed);
+        }
+        if let Some(seed) = self.world_seed {
+            value["worldSeed"] = json!(seed);
+        }
+        // A one-card round keeps its finished teams in `reached`; their times go beside it.
+        if value.get("cards").is_none() && self.finished.values().any(|&at| at != 0) {
+            value["finishTimes"] = json!(self.finished);
+        }
+        if let Some((end_when, win_condition)) = self.resume_saved {
+            let before = Options { end_when, win_condition, ..self.rules.clone() };
+            value["rulesBeforeResume"] =
+                serde_json::from_str(&store::options_to_json(&before)).expect("round options are JSON");
+        }
+        if let (GameStatus::Postgame, Some(winner), Some(end)) = (game.status, &self.end_winner, &self.sidebar_end) {
+            value["end"] = json!({
+                "winner": winner,
+                "reason": { "key": end.reason.key, "args": end.reason.args },
+                "forfeit": self.forfeit,
+            });
+        }
         // Written only by a round with objective squares, so the text of the plain rounds does not change.
         if self.cards.iter().any(|card| objectives::card_squares(card).is_some()) {
             value["objectiveRuntime"] = Value::Array(self.objective_runtime.iter().map(Runtime::to_json).collect());
@@ -450,18 +488,100 @@ impl Session {
         self.boss_bars.clear();
         self.forfeit = false;
         self.empty_ticks = 0;
-        self.await_rejoin = self.game.status() == GameStatus::Playing;
+        self.missed_start = saved_value
+            .as_ref()
+            .and_then(|value| value.get("missedStart")?.as_array())
+            .map(|list| list.iter().filter_map(|uuid| store::uuid_from(uuid.as_str()?)).collect())
+            .unwrap_or_default();
+        self.world_seed = saved_value.as_ref().and_then(|value| value.get("worldSeed")?.as_u64());
+        self.resume_saved = saved_value
+            .as_ref()
+            .and_then(|value| value.get("rulesBeforeResume"))
+            .map(|value| store::options_from_json(&value.to_string()))
+            .map(|before| (before.end_when, before.win_condition));
+        if let Some(times) = saved_value.as_ref().and_then(|value| value.get("finishTimes")?.as_object()) {
+            for (team, at) in times {
+                if let (Some(slot), Some(at)) = (self.finished.get_mut(team), at.as_u64()) {
+                    *slot = at;
+                }
+            }
+        }
+        self.end_winner = None;
+        self.sidebar_end = None;
+        if let Some(end) = saved_value.as_ref().and_then(|value| value.get("end")) {
+            self.restore_end(end);
+        }
+        let in_round = matches!(self.game.status(), GameStatus::Playing | GameStatus::Postgame);
+        if in_round {
+            // The players are in the game's worlds, so its end or reset takes them back to the lobby.
+            self.world.restore_running();
+        }
+        self.await_rejoin = in_round;
         Ok(())
     }
 
-    /// Writes the game in progress to `game-state.json`, if it is Playing. Other phases write nothing.
+    /// The end of a restored Postgame, as `announce_end` left it: the winner for the end screen of a player who joins,
+    /// and the end as the sidebar shows it.
+    fn restore_end(&mut self, end: &Value) {
+        let winner = end.get("winner").and_then(Value::as_str).map(str::to_string);
+        let key = end.pointer("/reason/key").and_then(Value::as_str).unwrap_or_default();
+        let name = end.pointer("/reason/args/0").and_then(Value::as_str).unwrap_or_default();
+        let reason = [
+            texts::bingo_reason(),
+            texts::out_of_time(),
+            texts::stalemate_reason(),
+            texts::lockout_reason(),
+            texts::soft_locked_reason(),
+            texts::game_over_reason(),
+            texts::stopped_reason(name),
+        ]
+        .into_iter()
+        .find(|line| line.key == key)
+        .unwrap_or_else(texts::game_over_reason);
+        // Nobody is online yet: a one-player team's name comes from the history the end wrote.
+        let roster: Vec<Player> = self.history.last().map_or_else(Vec::new, |entry| {
+            entry.players.iter().map(|player| Player { uuid: player.uuid, name: player.name.clone() }).collect()
+        });
+        let teams = self.sidebar_teams(&roster);
+        let first_win = self.rules.end_when == EndWhen::FirstWin;
+        let message = super::sidebar::end_message(&teams, winner.as_deref(), first_win);
+        self.sidebar_end = Some(super::sidebar::End { reason, message });
+        self.forfeit = end.get("forfeit").and_then(Value::as_bool).unwrap_or(false);
+        self.end_winner = Some(winner);
+    }
+
+    /// Writes the game to `game-state.json`, if it is Playing or Postgame. Other phases write nothing.
     fn save_playing(&self, host: &mut dyn ServerHost) {
-        if self.game.status() == GameStatus::Playing {
+        if matches!(self.game.status(), GameStatus::Playing | GameStatus::Postgame) {
             host.write_file(GAME_STATE_FILE, &self.snapshot_json());
         }
     }
 
-    /// Empties `game-state.json`: the game is over, so there is nothing to restore. An empty file is no game.
+    /// Writes `options.json`: the round rules and the time limit. What a resume overrode for the round is written as it
+    /// was, so the override ends with the round.
+    fn save_options(&self, host: &mut dyn ServerHost) {
+        let mut rules = self.rules.clone();
+        if let Some((end_when, win_condition)) = self.resume_saved {
+            rules.end_when = end_when;
+            rules.win_condition = win_condition;
+        }
+        let mut text = store::options_to_json(&rules);
+        if let Some(secs) = self.game.time_limit_secs() {
+            let mut value: Value = serde_json::from_str(&text).expect("round options are JSON");
+            value[TIME_LIMIT_KEY] = json!(secs);
+            text = serde_json::to_string_pretty(&value).expect("a JSON value always serializes");
+        }
+        host.write_file(OPTIONS_FILE, &text);
+    }
+
+    /// The server is stopping: the game in progress is saved with its timer as it is now.
+    pub fn on_server_stopping(&mut self, host: &mut dyn ServerHost) {
+        if self.loaded {
+            self.save_playing(host);
+        }
+    }
+
+    /// Empties `game-state.json`: the round is gone, so there is nothing to restore. An empty file is no game.
     fn clear_saved_game(host: &mut dyn ServerHost) {
         host.write_file(GAME_STATE_FILE, "");
     }
@@ -472,6 +592,10 @@ impl Session {
         self.ensure_loaded(host);
         self.await_rejoin = false;
         self.joined_at.insert(player.uuid, self.ticks);
+        if self.game.status() != GameStatus::Starting {
+            // A player who left while the countdown held them still comes back free.
+            self.thaw_player(host, player);
+        }
         if self.game.status() == GameStatus::Pregame {
             // Before play the players wait in the lobby: a joiner goes there now, or as soon as the lobby is open.
             self.lobby_wanted.insert(player.uuid);
@@ -483,32 +607,87 @@ impl Session {
         match self.game.status() {
             GameStatus::Pregame => self.send_ready_updates(host),
             GameStatus::Playing => {
-                if self.teams.team_of(player.uuid).is_none() && !self.teams.is_spectator(player.uuid) {
+                if self.teams.team_of(player.uuid).is_none() {
                     // Joining a running game without a team: watch until `join <team>`.
                     self.teams.spectate(player.uuid);
                     host.command(&format!("gamemode spectator {}", player.name));
-                    self.save_playing(host);
+                } else {
+                    self.return_to_round(host, player);
                 }
+                self.save_playing(host);
                 self.send_round(host, player.uuid);
             }
             GameStatus::Postgame => {
+                host.command(&format!("gamemode {} {}", self.postgame_mode(player.uuid), player.name));
+                self.send_round(host, player.uuid);
                 self.send_game_over(host, player.uuid, true);
                 self.send_vote_updates(host);
             }
-            GameStatus::Starting => {}
+            GameStatus::Starting => {
+                if self.teams.team_of(player.uuid).is_some() {
+                    let waited = (self.game.snapshot().countdown_ticks / 20) as i32;
+                    self.freeze_player(host, player, self.game.start_span_secs() - waited + 1);
+                } else {
+                    host.command(&format!("gamemode spectator {}", player.name));
+                }
+            }
         }
     }
 
-    /// A player leaves. Their ready flag goes. Before play they also leave their team; during play the team stays, so
-    /// a player who comes back is on it again.
+    /// A team player comes back to a running game, in the mode of their team (`PlayerController.updateGameMode`): their
+    /// saved mode may be the countdown's, or the lobby's. One who left in the lobby goes to the overworld, and one who
+    /// was away when the round began gets the start's things and goes to a team mate.
+    fn return_to_round(&mut self, host: &mut dyn ServerHost, player: &Player) {
+        let Some(team) = self.teams.team_of(player.uuid) else { return };
+        host.command(&format!("gamemode survival {}", player.name));
+        if let Some(port) = host.world_port() {
+            if !port.vanilla_players().contains(&player.uuid) {
+                port.teleport_to_overworld_spawn(player.uuid);
+            }
+        }
+        if !self.missed_start.remove(&player.uuid) {
+            return;
+        }
+        if self.rules.elytra {
+            host.command(&format!("give {} elytra", player.name));
+        }
+        for command in self.rules.kit.give_commands(&player.name) {
+            host.command(&command);
+        }
+        let mates = self.teams.members(team);
+        let mate = host.players().into_iter().find(|other| other.uuid != player.uuid && mates.contains(&other.uuid));
+        if let Some(mate) = mate {
+            host.command(&format!("tp {} {}", player.name, mate.name));
+        }
+    }
+
+    /// The mode after the game: spectator with the card HUD, else creative.
+    fn postgame_mode(&self, player: u128) -> &'static str {
+        if self.has_card_hud(player) {
+            "spectator"
+        } else {
+            "creative"
+        }
+    }
+
+    /// A player leaves. Their ready flag goes. Their team stays in every phase, as the original's (`TeamController`
+    /// only looks at online players), so a player who comes back is on it again. After the game, the vote may now be
+    /// complete without them.
     pub fn on_leave(&mut self, host: &mut dyn ServerHost, player: u128) {
         self.hud.remove(&player);
         self.joined_at.remove(&player);
         self.lobby_wanted.remove(&player);
         self.ready.remove(player);
-        if self.game.status() == GameStatus::Pregame {
-            self.teams.leave(player);
-            self.send_ready_updates(host);
+        self.save_playing(host);
+        match self.game.status() {
+            GameStatus::Pregame => self.send_ready_updates(host),
+            // A server that stops tells of its players while they are still listed: nothing is decided then.
+            GameStatus::Postgame if !host.players().iter().any(|online| online.uuid == player) => {
+                if !self.votes.is_empty() && self.settle_vote(host).is_none() {
+                    self.send_vote_updates(host);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -1071,7 +1250,13 @@ impl Session {
                 // replace the saved settings: a client sends the defaults on join, and the saved ones win. The server
                 // answers with them (`update_settings`), which is how the client learns them. Only `prefs` changes them.
                 // A player with none saved gets the defaults saved, as the original's `PlayerSettingsService` gives them.
-                self.hud.insert(player);
+                let new_hud = self.hud.insert(player);
+                // The client answers a moment after it joins: after the game, one with the card HUD only watches.
+                if new_hud && self.game.status() == GameStatus::Postgame {
+                    if let Some(found) = host.players().into_iter().find(|found| found.uuid == player) {
+                        host.command(&format!("gamemode spectator {}", found.name));
+                    }
+                }
                 if !self.settings.contains_key(&player) {
                     self.settings.insert(player, PlayerSettings::default());
                     host.write_file(SETTINGS_FILE, &store::settings_to_json(&self.settings));
@@ -1222,6 +1407,9 @@ impl Session {
         }
         if self.game.status() == GameStatus::Playing && self.ticks % 10 == 0 {
             self.send_boss_bars(host);
+        }
+        if self.game.status() == GameStatus::Playing && self.ticks % SAVE_INTERVAL_TICKS == 0 {
+            self.save_playing(host);
         }
         self.tick_maps(host);
     }
@@ -1615,7 +1803,7 @@ impl Session {
         };
         match answer {
             Ok(text) => {
-                host.write_file(OPTIONS_FILE, &store::options_to_json(&self.rules));
+                self.save_options(host);
                 text
             }
             Err(error) => error,
@@ -1781,6 +1969,11 @@ impl Session {
             teams.shuffle(&active, self.rules.team_count, &mut rng)?;
         }
         let mut unassigned = teams.unassigned(&active);
+        // The only player online, on no team, plays alone (`GameService.start`, `shuffleTeams(1)`, which drops the teams
+        // of the players who are away).
+        if players.len() == 1 && unassigned.len() == 1 {
+            teams.clear();
+        }
         if teams.teams().is_empty() && unassigned.len() == 1 {
             teams.join(unassigned[0], "bingo_red")?;
             unassigned.clear();
@@ -1853,8 +2046,6 @@ impl Session {
         self.team_card = self.teams.teams().into_iter().map(|key| (key.to_string(), 0)).collect();
         self.completions.clear();
         self.finished.clear();
-        // The game starts: the first save of it. Scoring, joins and the time limit save again from here on.
-        self.save_playing(host);
         self.progress = self.teams.teams().into_iter().map(|key| (key.to_string(), TeamProgress::default())).collect();
         self.captures.clear();
         self.persistent.clear();
@@ -1870,6 +2061,13 @@ impl Session {
         self.forfeit = false;
         self.end_reason = None;
         let players = host.players();
+        self.missed_start = self
+            .teams
+            .teams()
+            .into_iter()
+            .flat_map(|key| self.teams.members(key))
+            .filter(|&member| !players.iter().any(|player| player.uuid == member))
+            .collect();
         for player in &players {
             if self.teams.team_of(player.uuid).is_some() {
                 host.command(&format!("gamemode survival {}", player.name));
@@ -1886,6 +2084,8 @@ impl Session {
         for player in &players {
             self.send_round(host, player.uuid);
         }
+        // The game starts: the first save of it, once the round's state is whole.
+        self.save_playing(host);
     }
 
     /// What a player gets to see the game: every team with online members, the tiles of their own team (none for a
@@ -1975,6 +2175,10 @@ impl Session {
                 Event::Reset => self.reset_round(host),
                 Event::Resumed => {
                     send_all(host, self.game_status());
+                    for player in host.players() {
+                        let mode = if self.teams.team_of(player.uuid).is_some() { "survival" } else { "spectator" };
+                        host.command(&format!("gamemode {mode} {}", player.name));
+                    }
                     host.broadcast_line(&texts::game_continues());
                 }
             }
@@ -1986,20 +2190,30 @@ impl Session {
     fn freeze_players(&mut self, host: &mut dyn ServerHost, seconds: i32) {
         for player in host.players() {
             if self.teams.team_of(player.uuid).is_some() {
-                for line in super::lobby_scene::freeze_commands(&player.name, seconds) {
-                    host.command(&line);
-                }
+                self.freeze_player(host, &player, seconds);
             }
         }
-        self.frozen = true;
+    }
+
+    fn freeze_player(&mut self, host: &mut dyn ServerHost, player: &Player, seconds: i32) {
+        for line in super::lobby_scene::freeze_commands(&player.name, seconds) {
+            host.command(&line);
+        }
+        self.frozen.insert(player.uuid);
     }
 
     /// Lets the players go when the countdown ends or the round is reset during it. Nothing happens if they were not held.
     fn thaw_players(&mut self, host: &mut dyn ServerHost) {
-        if !std::mem::take(&mut self.frozen) {
+        if self.frozen.is_empty() {
             return;
         }
         for player in host.players() {
+            self.thaw_player(host, &player);
+        }
+    }
+
+    fn thaw_player(&mut self, host: &mut dyn ServerHost, player: &Player) {
+        if self.frozen.remove(&player.uuid) {
             for line in super::lobby_scene::thaw_commands(&player.name) {
                 host.command(&line);
             }
@@ -2045,9 +2259,11 @@ impl Session {
         }
         self.sidebar_end = Some(super::sidebar::End { reason, message });
         self.record_game(host, winner.as_deref());
-        Self::clear_saved_game(host);
         self.end_winner = Some(winner.clone());
+        // The ended game is kept for a restart, as the original's saved Postgame.
+        self.save_playing(host);
         for player in host.players() {
+            host.command(&format!("gamemode {} {}", self.postgame_mode(player.uuid), player.name));
             self.send_game_over(host, player.uuid, false);
         }
         self.send_vote_updates(host);
@@ -2153,6 +2369,7 @@ impl Session {
         self.stalemate_ended = false;
         self.votes.clear();
         self.vote_order.clear();
+        self.missed_start.clear();
         if let Some((end_when, win_condition)) = self.resume_saved.take() {
             self.rules.end_when = end_when;
             self.rules.win_condition = win_condition;
@@ -2765,6 +2982,7 @@ impl Session {
                 "Time limit turned off".to_string()
             }
         };
+        self.save_options(host);
         self.save_playing(host);
         answer
     }
@@ -2910,7 +3128,7 @@ impl Session {
             return format!("The {what} can be changed only before the game starts.");
         }
         change(&mut self.rules);
-        host.write_file(OPTIONS_FILE, &store::options_to_json(&self.rules));
+        self.save_options(host);
         self.options_text()
     }
 
@@ -2992,12 +3210,21 @@ impl Session {
         if !self.vote_order.contains(&choice) {
             self.vote_order.push(choice);
         }
-        let voters: Vec<u128> = host
-            .players()
-            .iter()
-            .map(|p| p.uuid)
-            .filter(|&uuid| !self.teams.is_spectator(uuid))
-            .collect();
+        if let Some(answer) = self.settle_vote(host) {
+            return answer;
+        }
+        let voters = self.voters(host);
+        format!("Vote recorded ({} of {} votes).", self.votes.len().min(voters.len()), voters.len())
+    }
+
+    /// The online players whose votes decide.
+    fn voters(&self, host: &dyn ServerHost) -> Vec<u128> {
+        host.players().iter().map(|p| p.uuid).filter(|&uuid| !self.teams.is_spectator(uuid)).collect()
+    }
+
+    /// Carries the vote out once every voter has voted, and answers the last voter. `None` while one is missing.
+    fn settle_vote(&mut self, host: &mut dyn ServerHost) -> Option<String> {
+        let voters = self.voters(host);
         if !voters.is_empty() && voters.iter().all(|uuid| self.votes.contains_key(uuid)) {
             let count = |wanted: VoteChoice| voters.iter().filter(|uuid| self.votes.get(uuid) == Some(&wanted)).count();
             // The option with the most votes; a tie goes to the option voted for first (the original's `leadingVote` is
@@ -3015,19 +3242,19 @@ impl Session {
                 // The original's NEXT_ROUND: reset the round, then start it at once, ignoring the warnings.
                 let events = self.game.reset();
                 self.dispatch(host, events);
-                return match self.start_game(host, true) {
+                return Some(match self.start_game(host, true) {
                     Ok(()) => self.say(texts::vote_starts_next_round()),
                     Err(error) => error,
-                };
+                });
             }
             if winner == VoteChoice::KeepPlaying {
-                return self.resume(host);
+                return Some(self.resume(host));
             }
             let events = self.game.reset();
             self.dispatch(host, events);
-            return "The vote is over: back to the lobby.".to_string();
+            return Some("The vote is over: back to the lobby.".to_string());
         }
-        format!("Vote recorded ({} of {} votes).", self.votes.len().min(voters.len()), voters.len())
+        None
     }
 
     /// `/bingo resume`: Postgame back to Playing. A condition that would end the game again at once is turned off.

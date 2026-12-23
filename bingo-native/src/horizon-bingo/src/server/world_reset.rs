@@ -87,6 +87,10 @@ pub trait WorldPort {
     fn teleport_all_to_lobby(&mut self) -> bool;
     /// Sends one player to the lobby level.
     fn teleport_to_lobby(&mut self, player: u128) -> bool;
+    /// Sends one player to the spawn of the new overworld. False when nobody is moved. The default moves nobody.
+    fn teleport_to_overworld_spawn(&mut self, _player: u128) -> bool {
+        false
+    }
     /// Sends every player to the staging place in the new overworld, where they wait for its spawn.
     fn teleport_all_to_staging(&mut self) -> bool;
     /// Whether the new overworld has chosen its spawn.
@@ -179,6 +183,12 @@ impl WorldReset {
 
     pub fn state(&self) -> State {
         self.state
+    }
+
+    /// A game restored after a server restart is already in its worlds: a return to the lobby moves the players again.
+    pub fn restore_running(&mut self) {
+        self.state = State::Running;
+        self.settle_ticks = 0;
     }
 
     /// Whether the last return to the lobby (a failed start, or the end of a game) left a player out of it.

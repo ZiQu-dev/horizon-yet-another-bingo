@@ -15,6 +15,7 @@ use mod_api::{
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerAboutToStartEvent, ServerChatEvent, ServerHost, ServerTickEvent,
     EntityRef, HostSide, RightClickBlockEvent, HudMode, Identifier, ItemKey, LevelsResetEvent, SoundPlay, Text,
+    ServerStoppingEvent,
 };
 use std::{
     collections::HashMap,
@@ -904,6 +905,10 @@ impl Hooks for Mod {
 
     fn server_about_to_start(&self, _host: &mut dyn ServerHost, _event: &mut ServerAboutToStartEvent) {
         server::server_about_to_start();
+    }
+
+    fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
+        server::server_stopping(host);
     }
 
     /// The vanilla worlds were reset for a game: the lobby flow puts the players into the new overworld and begins.
