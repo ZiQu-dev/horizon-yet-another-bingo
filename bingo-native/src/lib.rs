@@ -338,10 +338,7 @@ impl BingoHost for Adapter<'_> {
         self.host
             .send_payload_to_server(&PayloadId(channel.to_owned()), PayloadBytes(data.to_vec()))
             .map(|_| ())
-            .map_err(|e| {
-                log(&format!("TMP send_to_server {channel}: {e:?}"));
-                format!("{e:?}")
-            })
+            .map_err(|e| format!("{e:?}"))
     }
 
     fn fill_rect(&mut self, _: i32, _: i32, _: i32, _: i32, _: Argb) {}
@@ -622,7 +619,6 @@ impl IPayloadHandler for ServerChannel {
     fn handle(&self, payload: PayloadBytes, context: &mut dyn IPayloadContext) -> Result<(), PayloadHandleError> {
         let Ok(player) = context.player() else { return Ok(()) };
         let uuid = player.uuid();
-        log(&format!("TMP server got {} ({} bytes) from {uuid:032x}", self.channel, payload.0.len()));
         let Ok(host) = context.server_host() else { return Ok(()) };
         guarded("payload", || server::custom_payload_from_client(host, uuid, &self.channel, &payload.0));
         Ok(())
