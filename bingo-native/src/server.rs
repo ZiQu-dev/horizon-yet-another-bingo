@@ -24,10 +24,10 @@ use mod_api::{
     PayloadId, RuntimeGenerator, RuntimeLevel, RuntimeLevelError, ServerTickPhase, StatType, Tag, Text,
 };
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Mutex, OnceLock, PoisonError,
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -222,6 +222,7 @@ fn with_session<T>(f: impl FnOnce(&mut Session) -> T) -> T {
 /// A new server (a world opens): the old game and its players belong to the previous world.
 pub fn server_about_to_start() {
     *SESSION.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    HELD_SEEN.lock().unwrap_or_else(PoisonError::into_inner).clear();
     // The new world may carry the old sidebar objective in its save: forget what was shown, so the first update sweeps it.
     *SIDEBAR.lock().unwrap_or_else(PoisonError::into_inner) = Shown::new();
     super::lobby_scene::server_about_to_start();
@@ -983,6 +984,7 @@ pub fn server_tick(host: &mut dyn mod_api::ServerHost, phase: ServerTickPhase) {
     guarded("server tick", || {
         with_session(|s| s.tick(&mut ServerAdapter { host: &mut *host }))
     });
+    poll_inventories(&mut *host);
     guarded("bingo chat votes", || run_chat_votes(&mut *host));
     guarded("bingo team chat", || run_team_chat(&mut *host));
     guarded("bingo sidebar", || update_sidebar(&mut *host));
@@ -1099,29 +1101,141 @@ pub fn server_stopping(host: &mut dyn mod_api::ServerHost) {
 }
 
 pub fn player_logged_out(host: &mut dyn mod_api::ServerHost, uuid: u128) {
+    HELD_SEEN.lock().unwrap_or_else(PoisonError::into_inner).remove(&uuid);
     guarded("player logged out", || {
         with_session(|s| s.on_leave(&mut ServerAdapter { host: &mut *host }, uuid))
     });
 }
 
-/// The stacks of a player's inventory, counted by item name (empty slots and stacks of nothing add nothing).
-pub fn player_inventory_changed(
-    host: &mut dyn mod_api::ServerHost,
-    uuid: u128,
-    stacks: &[Option<ItemStack>],
-) {
-    guarded("inventory changed", || {
-        let names = item_key_names(&*host);
-        let mut held: HashMap<String, u32> = HashMap::new();
-        for stack in stacks.iter().flatten() {
-            let Some(name) = names.get(&stack.item()) else {
-                continue;
+/// Server ticks between two reads of the players' inventories: a quarter of a second.
+const INVENTORY_POLL_TICKS: u64 = 5;
+/// The ticks counted towards the next read, and what each player held at the last one.
+static INVENTORY_TICKS: AtomicU64 = AtomicU64::new(0);
+static HELD_SEEN: Mutex<BTreeMap<u128, HashMap<String, u32>>> = Mutex::new(BTreeMap::new());
+
+/// Reads what every online player holds and tells the session of each change. The engine's `player_inventory_changed`
+/// hook is not used: it covers the 41 inventory slots only, and the original also counts the cursor, the crafting grid,
+/// the ender chest and what lies in bundles and containers.
+fn poll_inventories(host: &mut dyn mod_api::ServerHost) {
+    if INVENTORY_TICKS.fetch_add(1, Ordering::Relaxed) % INVENTORY_POLL_TICKS != 0 {
+        return;
+    }
+    guarded("inventories", || {
+        let players: Vec<u128> = ServerAdapter { host: &mut *host }.players().into_iter().map(|p| p.uuid).collect();
+        for uuid in players {
+            let changed = {
+                let mut seen = HELD_SEEN.lock().unwrap_or_else(PoisonError::into_inner);
+                match read_held(&*host, uuid, seen.get(&uuid)) {
+                    Some(held) if seen.get(&uuid) != Some(&held) => {
+                        seen.insert(uuid, held.clone());
+                        Some(held)
+                    }
+                    _ => None,
+                }
             };
-            let count = held.entry(name.clone()).or_insert(0);
-            *count = count.saturating_add(stack.count());
+            if let Some(held) = changed {
+                with_session(|s| s.on_inventory(&mut ServerAdapter { host: &mut *host }, uuid, &held));
+            }
         }
-        with_session(|s| s.on_inventory(&mut ServerAdapter { host: &mut *host }, uuid, &held));
     });
+}
+
+/// What a player holds, counted by item name, as the original's `allHeldStacks` and screen inventory: the inventory with
+/// armour and off hand, the ender chest, the cursor, the inventory's crafting grid and the contents of bundles and
+/// containers. `None` when the inventory cannot be read. The API does not read the cursor under some menus (a crafting
+/// table, a merchant, a station): then nothing counted at `before` goes down until the menu closes, so a stack on the
+/// cursor is not taken for a lost one.
+fn read_held(
+    host: &dyn mod_api::ServerHost,
+    uuid: u128,
+    before: Option<&HashMap<String, u32>>,
+) -> Option<HashMap<String, u32>> {
+    let names = item_key_names(host);
+    let player = host.player(uuid)?;
+    let mut held: HashMap<String, u32> = HashMap::new();
+    let mut count = |stack: &ItemStack| count_stack(names, stack, &mut held);
+    for (_, stack) in player.inventory_slots(host)? {
+        count(&stack);
+    }
+    for (_, stack) in player.ender_chest(host).unwrap_or_default() {
+        count(&stack);
+    }
+    let menu = player.container_menu(host);
+    if let Some(menu) = menu {
+        if let Some(Some(stack)) = menu.carried(host) {
+            count(&stack);
+        }
+        // Menu 0 is the player's inventory: slots 1 to 4 are its crafting grid.
+        if menu.container_id(host) == Some(0) {
+            for slot in 1..=4 {
+                if let Some(Some(stack)) = menu.slot(host, slot) {
+                    count(&stack);
+                }
+            }
+        }
+    } else {
+        for (name, &most) in before.into_iter().flatten() {
+            let now = held.entry(name.clone()).or_insert(0);
+            *now = (*now).max(most);
+        }
+    }
+    Some(held)
+}
+
+/// Adds a stack and what it holds to `held`. A stack tagged `bingo_ignore` does not count itself.
+fn count_stack(names: &HashMap<ItemKey, String>, stack: &ItemStack, held: &mut HashMap<String, u32>) {
+    if !carries_tag(stack, "bingo_ignore") {
+        if let Some(name) = names.get(&stack.item()) {
+            add_held(held, name.clone(), stack.count());
+        }
+    }
+    // The contents of a bundle or a container are components of the stack's patch.
+    let Some(components) = stack.components() else {
+        return;
+    };
+    for (key, value) in components.as_nbt() {
+        count_contents(&key.to_string_lossy(), value, held, 0);
+    }
+}
+
+/// Counts the stacks in a saved `minecraft:container` (entries of `slot` and `item`) or `minecraft:bundle_contents`
+/// (items) component, and in theirs. Other components hold nothing. The depth bound stops a crafted nest.
+fn count_contents(component: &str, value: &Tag, held: &mut HashMap<String, u32>, depth: u32) {
+    let in_slots = match component {
+        "minecraft:container" => true,
+        "minecraft:bundle_contents" => false,
+        _ => return,
+    };
+    let Tag::List(entries) = value else { return };
+    if depth >= 8 {
+        return;
+    }
+    for entry in entries {
+        let Some(item) = (if in_slots { entry.get("item") } else { Some(entry) }) else {
+            continue;
+        };
+        let components = item.get("components");
+        let ignored = components
+            .and_then(|all| all.get("minecraft:custom_data"))
+            .is_some_and(|data| data.get("bingo_ignore").is_some());
+        if let (false, Some(Tag::String(id))) = (ignored, item.get("id")) {
+            let count = match item.get("count") {
+                Some(Tag::Int(count)) => u32::try_from(*count).unwrap_or(0),
+                _ => 1,
+            };
+            add_held(held, id.to_string_lossy(), count);
+        }
+        if let Some(Tag::Compound(inner)) = components {
+            for (key, value) in inner {
+                count_contents(&key.to_string_lossy(), value, held, depth + 1);
+            }
+        }
+    }
+}
+
+fn add_held(held: &mut HashMap<String, u32>, name: String, count: u32) {
+    let total = held.entry(name).or_insert(0);
+    *total = total.saturating_add(count);
 }
 
 /// A plugin channel message: the mod's own channels go to the session, with the part after the namespace as the path.

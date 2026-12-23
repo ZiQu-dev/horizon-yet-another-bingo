@@ -293,6 +293,11 @@ impl Captures {
         }
     }
 
+    /// Who found the square for the team.
+    pub fn finder(&self, team: &str, square: usize) -> Option<u128> {
+        self.finders.get(team)?.get(&square).copied()
+    }
+
     /// The squares were lost by the team: each one's finder loses it.
     pub fn lost(&mut self, team: &str, squares: &[usize]) {
         for square in squares {

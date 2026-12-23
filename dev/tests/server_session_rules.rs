@@ -236,11 +236,11 @@ fn endwhen_never_announces_the_goal_but_does_not_end_until_end() {
     );
     assert!(status(&mut session, &mut host).contains("Playing"));
 
-    // More squares keep the game going, and the goal is not announced again.
+    // The team has finished: its score no longer changes (`ScoredItemCheck.updateScores` takes only playing teams).
     session.on_inventory(&mut host, ALICE, &held(&names[0..3]));
     host.take();
     let more = host.take_broadcasts();
-    assert_eq!(more.len(), 2, "two more finds, no second goal line: {more:?}");
+    assert!(more.is_empty(), "a finished team finds nothing more: {more:?}");
     assert!(status(&mut session, &mut host).contains("Playing"));
 
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "end"), "Stopped the game!");
@@ -399,7 +399,7 @@ fn toggles_set_before_start_reach_the_server_commands_and_the_players_at_countdo
     for expected in [
         "gamerule pvp false",
         "gamerule keep_inventory true",
-        "give Alice elytra",
+        "give Alice elytra[custom_data={bingo_ignore:1b}]",
         "effect give Alice night_vision infinite 0 true",
     ] {
         assert!(commands.iter().any(|c| c == expected), "{expected} missing from {commands:?}");

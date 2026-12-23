@@ -17,6 +17,7 @@ use crate::game_status::{GameStatusPacket, JavaDuration};
 use crate::item::ItemStack;
 use crate::nbt::Nbt;
 use crate::open_card::CardOpenPacket;
+use crate::scoring::{CardCompletedPacket, ScoredItemLostPacket};
 use crate::score_update::{ScoredItemPacket, TeamScore};
 use crate::server::hidden_consume::TileView;
 use crate::server::types::{Card, Player, CARD_SQUARES, FREE_SPACE};
@@ -76,6 +77,17 @@ pub fn open_card(team: Option<&str>) -> (&'static str, Vec<u8>) {
 pub fn score_update(viewer_on_team: bool, team: &str, score: TeamScore) -> (&'static str, Vec<u8>) {
     let packet = ScoredItemPacket { is_viewer_on_team: viewer_on_team, team: team.to_owned(), score };
     ("score_update", encode(|w| packet.write(w)))
+}
+
+/// `card_completed`: whether the viewer's team won the card.
+pub fn card_completed(is_winner: bool) -> (&'static str, Vec<u8>) {
+    let packet = CardCompletedPacket { is_winner };
+    ("card_completed", encode(|w| packet.write(w)))
+}
+
+/// `scored_item_lost`: a square of the viewer's team was lost. No fields.
+pub fn scored_item_lost() -> (&'static str, Vec<u8>) {
+    ("scored_item_lost", encode(|w| ScoredItemLostPacket.write(w)))
 }
 
 /// `display_cards`: one entry of the team map, `team` being `BingoTeamKey.id` (for example `bingo_red`).
