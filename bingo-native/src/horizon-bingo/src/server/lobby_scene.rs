@@ -474,7 +474,7 @@ pub fn title_commands(name: &str, title: &Line, subtitle: &Line, color: Option<&
 
 /// The console command that plays `sound` to the player called `name`, at their own place.
 pub fn sound_command(name: &str, sound: &str) -> String {
-    format!("playsound {sound} master {name}")
+    format!("execute at {name} run playsound {sound} master {name}")
 }
 
 /// The lodestone compass lock, when a player changes team.

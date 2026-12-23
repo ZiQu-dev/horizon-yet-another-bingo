@@ -43,7 +43,7 @@ const OP_LEVEL: u8 = 2;
 const SHORTCUTS: [&str; 3] = ["join", "ready", "spectator"];
 /// The usages the mod registers, each with a line that parses to what it runs. The operator level comes from
 /// `commands::requires_op`, so the rule lives in one place.
-const USAGES: [(&str, &str); 53] = [
+const USAGES: [(&str, &str); 61] = [
     ("bingo status", "status"),
     ("bingo book", "book"),
     ("bingo help", "help"),
@@ -70,6 +70,16 @@ const USAGES: [(&str, &str); 53] = [
         "bingo mode consume_items <state:word>",
         "mode consume_items on",
     ),
+    // The literals `lockout`, `inventory` and the card modes hide `mode <mode:word>` from their words, so each is
+    // registered bare as well as with its on or off.
+    ("bingo mode lockout", "mode lockout"),
+    ("bingo mode lockout <state:word>", "mode lockout on"),
+    ("bingo mode inventory", "mode inventory"),
+    ("bingo mode inventory <state:word>", "mode inventory on"),
+    ("bingo mode hidden_items", "mode hidden_items on"),
+    ("bingo mode consume_items", "mode consume_items on"),
+    ("bingo defaults", "defaults"),
+    ("bingo options preview_card <state:word>", "options preview_card on"),
     ("bingo endwhen <when:word>", "endwhen never"),
     ("bingo endwhen teams_win <n:integer>", "endwhen teams_win 2"),
     ("bingo pvp <state:word>", "pvp on"),
