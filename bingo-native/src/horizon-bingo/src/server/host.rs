@@ -45,6 +45,13 @@ pub trait ServerHost {
     fn command_result(&mut self, _line: &str) -> Option<i32> {
         None
     }
+    /// A player's effect of this id (`minecraft:night_vision`): `Some(None)` when they have none, `Some(Some(-1))` an
+    /// infinite one, else the ticks left. `None` when the host cannot read effects (the default).
+    fn effect_duration(&self, _player: u128, _effect: &str) -> Option<Option<i32>> {
+        None
+    }
+    /// Takes away every stack of a player with the custom-data tag `tag`. The default does nothing.
+    fn remove_tagged(&mut self, _player: u128, _tag: &str) {}
     /// Shows or updates a boss bar for one player. `progress` is 0.0 to 1.0. `visible` false removes it.
     fn boss_bar(&mut self, _player: u128, _id: &str, _title: &str, _progress: f32, _visible: bool) {}
     /// A title and a subtitle in the middle of one player's screen (`/title`), with the default times. The default does

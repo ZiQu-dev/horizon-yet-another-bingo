@@ -42,7 +42,8 @@ static CLIENT_PROCESS: AtomicBool = AtomicBool::new(false);
 const SHORTCUTS: [&str; 3] = ["join", "ready", "spectator"];
 /// The usages the mod registers, each with a line that parses to what it runs. The operator level comes from
 /// `commands::requires_op`, so the rule lives in one place.
-const USAGES: [(&str, &str); 64] = [
+const USAGES: [(&str, &str); 65] = [
+    ("bingo unlockrecipes <state:word>", "unlockrecipes on"),
     ("bingo status", "status"),
     ("bingo book", "book"),
     ("bingo help", "help"),
@@ -418,6 +419,25 @@ impl ServerHost for ServerAdapter<'_> {
     fn command_result(&mut self, line: &str) -> Option<i32> {
         // Run at once. 1 for a command that worked, 0 for one that failed: the count itself is not read.
         Some(i32::from(self.host.commands().run_command_with_output(line).success))
+    }
+
+    fn effect_duration(&self, player: u128, effect: &str) -> Option<Option<i32>> {
+        let entity = self.host.player(player)?.entity();
+        let living = self.host.living(entity)?;
+        let key = self.host.effect_key(effect)?;
+        // `living_effects` is `None` only for a handle that cannot be read, so a missing effect stays apart from that.
+        let effects = living.effects(&*self.host)?;
+        Some(effects.iter().find(|active| active.id == key).map(|active| active.duration))
+    }
+
+    fn remove_tagged(&mut self, player: u128, tag: &str) {
+        let Some(handle) = self.host.player(player) else { return };
+        let Some(slots) = handle.inventory_slots(&*self.host) else { return };
+        for (slot, _) in slots.iter().filter(|(_, stack)| carries_tag(stack, tag)) {
+            if handle.set_inventory_slot(&mut *self.host, *slot, None).is_err() {
+                log(&format!("bingo: slot {slot} of {player:032x} not emptied"));
+            }
+        }
     }
 
     fn set_game_rule(&mut self, rule: &str, value: bool) {

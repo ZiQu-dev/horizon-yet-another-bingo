@@ -8,6 +8,10 @@ const ELYTRA_DATA: &str = "custom_data={bingo_vanish:1b,bingo_keep:1b,bingo_igno
 const ROCKET_DATA: &str = "custom_data={bingo_vanish:1b,bingo_keep:1b,bingo_ignore:1b,bingo_rocket:1b}";
 const ELYTRA_TAG: &str = "bingo_elytra";
 const ROCKET_TAG: &str = "bingo_rocket";
+/// The custom-data keys that find the two stacks again.
+pub(super) const ELYTRA_GEAR: [&str; 2] = [ELYTRA_TAG, ROCKET_TAG];
+/// The items that stay off the cards while the elytra mode is on (`CardService.kt`).
+pub(super) const ELYTRA_EXCLUDED: [&str; 2] = ["minecraft:elytra", "minecraft:firework_rocket"];
 /// The rockets a player with the elytra mode always holds.
 const ROCKETS: u32 = 2;
 /// Mixed into the world's seed for the ring's start angle.
@@ -56,10 +60,11 @@ impl Session {
         }
     }
 
-    /// What a team player gets as the round begins (`respawnPlayer` in PLAYING): every recipe (`isUnlockRecipes`, on by
-    /// default) and the starting kit.
+    /// What a team player gets as the round begins (`respawnPlayer` in PLAYING): every recipe, or none with
+    /// `isUnlockRecipes` off, and the starting kit.
     pub(super) fn equip_player(&self, host: &mut dyn ServerHost, name: &str) {
-        host.command(&format!("recipe give {name} *"));
+        let verb = if self.rules.unlock_recipes { "give" } else { "take" };
+        host.command(&format!("recipe {verb} {name} *"));
         for command in self.rules.kit.give_commands(name) {
             host.command(&command);
         }

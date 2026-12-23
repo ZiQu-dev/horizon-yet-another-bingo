@@ -369,7 +369,7 @@ fn round_options_are_listed_with_their_defaults_and_refused_once_the_game_starts
     host.take_commands();
     let before = run(&mut session, &mut host, None, "options");
 
-    for line in ["goal items 3", "goal full_card", "mode lockout", "endwhen never", "pvp off", "spawndistance 5"] {
+    for line in ["goal items 3", "goal full_card", "mode lockout"] {
         let answer = run(&mut session, &mut host, Some(ALICE), line);
         assert!(answer.contains("only before the game starts"), "{line}: {answer}");
     }

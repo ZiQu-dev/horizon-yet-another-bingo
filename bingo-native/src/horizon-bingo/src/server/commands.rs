@@ -87,7 +87,7 @@ pub enum VoteChoice {
     ReturnToLobby,
 }
 
-const USAGE: &str = "start [ignore_warnings] | end | reset | defaults | shuffleteams <n> | join <team> | spectator | ready [cancel] | timelimit <minutes|off> | card | status | goal lines <n>|items <n>|full_card | mode standard|inventory|lockout|hidden_items on|off|consume_items on|off | endwhen never|first_win|all_win|teams_win <n> | pvp on|off | keepinventory on|off | elytra on|off | nightvision on|off | spawndistance <chunks> | playto cards <n>|infinite|replace_goals | stalemate end_game|reroll_card|do_nothing | options | vote next|keep|lobby | resume | stats [player] | difficulty easy|medium|hard|extreme|impossible | difficulty <S> <A> <B> <C> <D> | reroll | teams <n> | autoshuffle on|off | objectives on|off | menu | kit | kit add <item> [count] | kit remove <item> | kit clear | book | prefs <setting> [on|off]";
+const USAGE: &str = "start [ignore_warnings] | end | reset | defaults | shuffleteams <n> | join <team> | spectator | ready [cancel] | timelimit <minutes|off> | card | status | goal lines <n>|items <n>|full_card | mode standard|inventory|lockout|hidden_items on|off|consume_items on|off | endwhen never|first_win|all_win|teams_win <n> | pvp on|off | keepinventory on|off | elytra on|off | nightvision on|off | unlockrecipes on|off | spawndistance <chunks> | playto cards <n>|infinite|replace_goals | stalemate end_game|reroll_card|do_nothing | options | vote next|keep|lobby | resume | stats [player] | difficulty easy|medium|hard|extreme|impossible | difficulty <S> <A> <B> <C> <D> | reroll | teams <n> | autoshuffle on|off | objectives on|off | menu | kit | kit add <item> [count] | kit remove <item> | kit clear | book | prefs <setting> [on|off]";
 
 /// The original's `integer("chunks", min = 0)` is a Brigadier integer, so the top is `Int.MAX_VALUE`.
 /// `BingoGoal.MAX_LINES` of the original.
@@ -240,6 +240,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "keepinventory" => parse_toggle(name, Toggle::KeepInventory, &args),
         "elytra" => parse_toggle(name, Toggle::Elytra, &args),
         "nightvision" => parse_toggle(name, Toggle::NightVision, &args),
+        "unlockrecipes" => parse_toggle(name, Toggle::UnlockRecipes, &args),
         "spawndistance" => match args.as_slice() {
             [] => Err("Usage: spawndistance <chunks> (0 or more)".to_string()),
             [value] => match value.parse::<u32>() {

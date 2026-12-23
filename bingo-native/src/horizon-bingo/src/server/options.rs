@@ -81,6 +81,8 @@ pub enum Toggle {
     Objectives,
     /// `showPreviewCard`: players on no team get the lobby's preview card (on by default).
     PreviewCard,
+    /// `isUnlockRecipes`: team players know every recipe when the round starts (on by default).
+    UnlockRecipes,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +122,8 @@ pub struct Options {
     pub lobby_tutorial_book: bool,
     /// Whether the lobby shows the preview card (`showPreviewCard`, on by default); `options preview_card`.
     pub preview_card: bool,
+    /// Whether the round starts with every recipe unlocked (`isUnlockRecipes`, on by default); off, all are taken.
+    pub unlock_recipes: bool,
 }
 
 impl Default for Options {
@@ -145,6 +149,7 @@ impl Default for Options {
             objectives: false,
             lobby_tutorial_book: true,
             preview_card: true,
+            unlock_recipes: true,
         }
     }
 }
@@ -159,6 +164,7 @@ impl Options {
             Toggle::AutoShuffle => self.team_auto_shuffle = on,
             Toggle::Objectives => self.objectives = on,
             Toggle::PreviewCard => self.preview_card = on,
+            Toggle::UnlockRecipes => self.unlock_recipes = on,
         }
     }
 }

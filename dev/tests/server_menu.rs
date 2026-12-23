@@ -45,7 +45,7 @@ fn every_page_has_its_slots_at_the_documented_places() {
     );
     assert_eq!(
         indexes(&Page::Features, &rules),
-        vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 27, 35]
+        vec![0, 1, 2, 3, 4, 9, 10, 5, 6, 7, 8, 27, 35]
     );
     assert_eq!(
         indexes(&Page::Goal, &rules),
