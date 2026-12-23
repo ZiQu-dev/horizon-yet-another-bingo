@@ -31,6 +31,8 @@ pub enum Command {
     Goal(Goal),
     /// `mode standard|inventory|lockout`, or `mode lockout|inventory [on]`.
     Mode(Mode),
+    /// `mode lockout|inventory on`: that flag on, the other one kept (the original's two flags are independent).
+    ModeOn(Mode),
     /// `mode lockout|inventory off`: back to standard, but only when that mode is the current one (the original's
     /// per-mode toggle leaves the other modes alone).
     ModeOff(Mode),
@@ -210,7 +212,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
             [kind, value] if kind.eq_ignore_ascii_case("lockout") || kind.eq_ignore_ascii_case("inventory") => {
                 let mode = if kind.eq_ignore_ascii_case("lockout") { Mode::Lockout } else { Mode::Inventory };
                 match value.to_lowercase().as_str() {
-                    "on" | "true" => Ok(Command::Mode(mode)),
+                    "on" | "true" => Ok(Command::ModeOn(mode)),
                     "off" | "false" => Ok(Command::ModeOff(mode)),
                     _ => Err(format!("mode {} needs on or off, got '{value}'", kind.to_lowercase())),
                 }
@@ -277,7 +279,7 @@ pub fn requires_op(command: &Command) -> bool {
         | Command::TimeLimit(_)
         | Command::Goal(_)
         | Command::Mode(_)
-        | Command::ModeOff(_)
+        | Command::ModeOn(_) | Command::ModeOff(_)
         | Command::CardMode(..)
         | Command::EndWhen(_)
         | Command::Toggle(..)

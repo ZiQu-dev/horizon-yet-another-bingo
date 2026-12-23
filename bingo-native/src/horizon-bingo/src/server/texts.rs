@@ -565,6 +565,21 @@ pub fn out_of_time() -> Line {
     Line::new("bingo.game.end.reason_timer", "Out of time!", &[])
 }
 
+/// `%s won the card by stalemate.`, a card won while the game goes on (`completed_card_by_stalemate`).
+pub fn completed_card_by_stalemate(team: &str) -> Line {
+    Line::new("bingo.game.message.completed_card_by_stalemate", "%s won the card by stalemate.", &[team])
+}
+
+/// The notice for a card rerolled by a stalemate (`not_ending_stalemate_new_card`). The original always names the end
+/// game behaviour here.
+pub fn not_ending_stalemate_new_card() -> Line {
+    Line::new(
+        "bingo.game.not_ending_stalemate_new_card",
+        "It looks like you've reached a stalemate. The game will continue on a new card because '%s' is turned off.",
+        &["Stalemate: End Game"],
+    )
+}
+
 /// `Stalemate!`, the reason when a stalemate ended the game.
 pub fn stalemate_reason() -> Line {
     Line::new("bingo.game.end.reason_stalemate", "Stalemate!", &[])

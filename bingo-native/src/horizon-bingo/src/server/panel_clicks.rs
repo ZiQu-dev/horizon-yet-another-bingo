@@ -3,7 +3,6 @@
 //! plain button (a page link, start, reroll, reset) is never on.
 
 use super::lobby_scene::{Click, PanelAction, PanelState};
-use super::options::Mode;
 use super::texts::PanelMode;
 
 /// The wooden button's click, when its tile is on after the click.
@@ -32,8 +31,8 @@ pub fn click_sound(click: &Click, state: &PanelState) -> Option<&'static str> {
 /// has the preset), the steppers on, and the goal's kind (a plain button) off.
 fn action_sound(action: PanelAction, state: &PanelState) -> &'static str {
     match action {
-        PanelAction::Mode(PanelMode::Lockout) => for_state(state.mode != Mode::Lockout),
-        PanelAction::Mode(PanelMode::Inventory) => for_state(state.mode != Mode::Inventory),
+        PanelAction::Mode(PanelMode::Lockout) => for_state(!state.mode.lockout()),
+        PanelAction::Mode(PanelMode::Inventory) => for_state(!state.mode.inventory()),
         PanelAction::Mode(PanelMode::HiddenItems) => for_state(!state.hidden_items),
         PanelAction::Mode(PanelMode::ConsumeItems) => for_state(!state.consume_items),
         PanelAction::Difficulty(_) => CLICK_ON,

@@ -20,7 +20,7 @@ use super::texts::{self, Line, Span};
 use super::world_reset::{self, Outcome, WorldPort, WorldReset};
 use super::multicard::{
     complete_card, finish_card_on_goal, reroll_card, round_ends, settle_pending, stalemate_action, stalemate_reason,
-    team_score, CardCompletion, CardState, Completion, CompletionOutcome, EndCause, Rules, StalemateAction,
+    team_score, CardCompletion, CardState, Completion, CompletionOutcome, EndCause, Rules, StalemateAction, StalemateReason,
     compare_teams, leading_team, StalemateBehavior, TeamRound, WinCondition,
 };
 use super::objectives::{self, Runtime};
@@ -61,8 +61,6 @@ const GAME_STATE_VERSION: u64 = 1;
 const MS_PER_TICK: i64 = 50;
 /// The command that readies a player up, as the lobby's hint names it.
 const READY_COMMAND: &str = "/bingo ready";
-/// The chat line when a stalemate rerolls a card.
-const REROLL_NOTICE: &str = "A stalemate: every team on the card gets a new card.";
 /// Mixed into the seed of the auto shuffle at the start, so it does not repeat the card's own shuffles.
 const AUTO_SHUFFLE_SALT: u64 = 0x5EED_7EA5_0000_0001;
 /// Server ticks between two reads of the objective squares that no event reports (stats, advancements): one second.
@@ -166,6 +164,13 @@ pub struct Session {
     forfeit: bool,
     /// Why the game ends when no team won, for the end's chat (`announce_end`). Set just before the end, taken by it.
     end_reason: Option<Line>,
+    /// The teams that won a card by a stalemate this round, and whether it was `WinByStalemate` (not a full lockout
+    /// board). Such a game cannot be resumed (`GameResumeService.isResumeAvailable`).
+    auto_wins: Vec<(String, bool)>,
+    /// Whether a stalemate ended the game: resuming it sets the stalemate behaviour to do nothing.
+    stalemate_ended: bool,
+    /// The stalemate behaviour a resume replaced, given back at the reset.
+    resume_stalemate: Option<StalemateBehavior>,
     /// The game's end as the sidebar shows it (`sidebar::End`): set when the game ends, cleared when it goes back to
     /// Pregame.
     sidebar_end: Option<super::sidebar::End>,
@@ -275,6 +280,9 @@ impl Session {
             history: Vec::new(),
             forfeit: false,
             end_reason: None,
+            auto_wins: Vec::new(),
+            stalemate_ended: false,
+            resume_stalemate: None,
             sidebar_end: None,
             end_winner: None,
             world_seed: None,
@@ -555,8 +563,9 @@ impl Session {
             let Some(card) = self.cards.get(index) else { return };
             let progress = self.progress.entry(team.clone()).or_default();
             let (mut gained, lost) = scoring::score_inventory_mode(card, progress, held, self.rules.mode);
-            if self.rules.mode == Mode::Lockout {
+            if self.rules.mode.lockout() {
                 let Some(owners) = self.owners.get_mut(index) else { return };
+                release_lockout(owners, &team, &lost);
                 let claimed = scoring::claim_lockout(owners, &team, &gained);
                 for index in gained.iter().filter(|index| !claimed.contains(index)) {
                     progress.found.retain(|found| found != index);
@@ -577,10 +586,14 @@ impl Session {
             return;
         }
 
+        let lost_any = !lost.is_empty();
         let finder = player_name(host, player);
         self.queue_consume(host, &finder, held, &items);
         self.send_tiles_after_find(host, &team);
-        self.send_score_to_all(host, &team);
+        self.send_lost(host, &team, lost.len());
+        if !items.is_empty() {
+            self.send_score_to_all(host, &team);
+        }
         for item in items {
             let shown = texts::item_captured(&finder, short_name(&item), host.item_name_key(&item));
             self.announce_item(host, &team, &shown, &texts::hidden_item_captured(&finder));
@@ -593,6 +606,26 @@ impl Session {
         self.check_goals(host);
         self.announce_leader(host, &standing);
         self.save_playing(host);
+        if lost_any && self.rules.mode == Mode::LockoutInventory {
+            self.rescore_others(host, &team);
+        }
+    }
+
+    /// Lockout with inventory mode: a square its owner let go belongs to whoever else holds it, so the other teams'
+    /// players are scored again from what they hold (the original gives it to the oldest hold among them).
+    fn rescore_others(&mut self, host: &mut dyn ServerHost, team: &str) {
+        let others: Vec<(u128, HashMap<String, u32>)> = host
+            .players()
+            .iter()
+            .filter(|player| self.teams.team_of(player.uuid).is_some_and(|own| own != team))
+            .filter_map(|player| self.held.get(&player.uuid).map(|held| (player.uuid, held.clone())))
+            .collect();
+        for (player, held) in others {
+            if self.game.status() != GameStatus::Playing {
+                break;
+            }
+            self.on_inventory(host, player, &held);
+        }
     }
 
     /// A chat line about a find, for the players who keep `itemMessages` on (the default). It is one broadcast when
@@ -735,7 +768,7 @@ impl Session {
                 self.finished.insert(key.clone(), at);
                 self.completions.entry(key.clone()).or_default().push((0, true));
                 newly.push(key.clone());
-            } else if !done {
+            } else if !done && !self.auto_wins.iter().any(|(team, _)| team == key) {
                 self.reached.retain(|reached| reached != key);
                 self.finished.remove(key);
                 if let Some(list) = self.completions.get_mut(key) {
@@ -808,6 +841,9 @@ impl Session {
         let at = self.elapsed_ms_u64();
         let behaviour = self.rules.stalemate;
         let mut stalemate_end = None;
+        // The teams a stalemate rerolled, and the teams that won a card by one: told once the cards are dealt.
+        let mut rerolled: Vec<String> = Vec::new();
+        let mut won_by_stalemate: Vec<String> = Vec::new();
         if !immediate {
             for index in 0..self.cards.len() {
                 let owners = self.owners.get(index).cloned().unwrap_or_default();
@@ -816,6 +852,8 @@ impl Session {
                     StalemateAction::Nothing => {}
                     StalemateAction::WinCard { team, reason } => {
                         if let Some(i) = rounds.iter().position(|round| round.key == team) {
+                            let by_stalemate = matches!(reason, StalemateReason::WinByStalemate(_));
+                            self.auto_wins.push((team.clone(), by_stalemate));
                             let score = team_score(rules.goal, &rounds[i].progress, rounds[i].count_cards());
                             let completion = Completion {
                                 card_index: index,
@@ -826,7 +864,11 @@ impl Session {
                             };
                             let outcome = complete_card(&mut rounds[i], &rules, self.card_ticks(index), Some(index + 1), completion);
                             immediate |= outcome == CompletionOutcome::ImmediateEnd;
-                            notices.push(completion_notice(&rounds[i], &rules));
+                            if by_stalemate {
+                                won_by_stalemate.push(team);
+                            } else {
+                                notices.push(completion_notice(&rounds[i], &rules));
+                            }
                         }
                     }
                     StalemateAction::EndGame(cause) => {
@@ -836,7 +878,7 @@ impl Session {
                     StalemateAction::RerollCard => {
                         let outcomes = reroll_card(&mut rounds, &rules, index, self.card_ticks(index), Some(index + 1), at);
                         immediate |= outcomes.iter().any(|(_, outcome)| *outcome == CompletionOutcome::ImmediateEnd);
-                        notices.push(REROLL_NOTICE.to_string());
+                        rerolled.extend(outcomes.iter().map(|&(team, _)| rounds[team].key.clone()));
                     }
                 }
             }
@@ -850,7 +892,17 @@ impl Session {
         for line in &notices {
             host.broadcast(line);
         }
+        if !rerolled.is_empty() {
+            // `ScoredItemCheck`: the players of the rerolled teams are told, always naming the end game behaviour.
+            let notice = line_span(&texts::not_ending_stalemate_new_card()).in_color("aqua");
+            for player in host.players() {
+                if self.teams.team_of(player.uuid).is_some_and(|own| rerolled.iter().any(|team| team == own)) {
+                    host.tell_spans(player.uuid, std::slice::from_ref(&notice));
+                }
+            }
+        }
         if let Some(cause) = stalemate_end {
+            self.stalemate_ended = true;
             host.broadcast_line(&stalemate_text(cause));
             self.end_reason = Some(stalemate_end_reason(cause));
             self.end_game(host, None);
@@ -869,6 +921,10 @@ impl Session {
         };
         if ends {
             self.end_game(host, self.reached.first().cloned());
+            return;
+        }
+        for team in won_by_stalemate {
+            host.broadcast_line(&texts::completed_card_by_stalemate(team_name(&team)));
         }
     }
 
@@ -1260,7 +1316,7 @@ impl Session {
                 flash_since: self.flashes.flash_since(key, index),
             })
             .collect();
-        Some(map_items::card_view(Some(color), &views, &squares, self.rules.mode == Mode::Lockout))
+        Some(map_items::card_view(Some(color), &views, &squares, self.rules.mode.lockout()))
     }
 
     /// The preview card as the lobby shows it: the card the round will play (same seed), with every square as a player
@@ -1348,13 +1404,19 @@ impl Session {
                 },
                 "mode",
             ),
-            Command::ModeOff(mode) => self.set_rule(
+            Command::ModeOn(mode) => self.set_rule(
                 host,
                 |rules| {
-                    if rules.mode == mode {
-                        rules.mode = Mode::Standard;
+                    rules.mode = rules.mode.toggled(mode, true);
+                    if mode == Mode::Inventory {
+                        rules.hidden_consume.consume_items = false;
                     }
                 },
+                "mode",
+            ),
+            Command::ModeOff(mode) => self.set_rule(
+                host,
+                |rules| rules.mode = rules.mode.toggled(mode, false),
                 "mode",
             ),
             Command::CardMode(mode, on) => self.set_rule(
@@ -1362,8 +1424,8 @@ impl Session {
                 |rules| {
                     rules.hidden_consume.set(mode, on);
                     // Turning consume items on leaves inventory mode, which it excludes.
-                    if on && mode == CardMode::ConsumeItems && rules.mode == Mode::Inventory {
-                        rules.mode = Mode::Standard;
+                    if on && mode == CardMode::ConsumeItems {
+                        rules.mode = rules.mode.toggled(Mode::Inventory, false);
                     }
                 },
                 "card mode",
@@ -1649,7 +1711,7 @@ impl Session {
     /// `ignore_warnings`.
     fn lockout_warning(&self, teams: &Teams) -> Option<String> {
         let Goal::Lines(_) = self.rules.goal else { return None };
-        let risky = self.rules.mode == Mode::Lockout
+        let risky = self.rules.mode.lockout()
             && self.rules.stalemate != StalemateBehavior::Nothing
             && teams.teams().len() > 1;
         risky.then(|| texts::lockout_with_lines_goal(&goal_text(self.rules.goal)))
@@ -1801,6 +1863,8 @@ impl Session {
         self.objective_runtime = vec![Runtime::default()];
         self.seen.clear();
         self.reached.clear();
+        self.auto_wins.clear();
+        self.stalemate_ended = false;
         self.votes.clear();
         self.vote_order.clear();
         self.forfeit = false;
@@ -1862,7 +1926,11 @@ impl Session {
         let players = host.players();
         let keep_playing = resume::description(self.resume_choice(), self.options.extend_secs);
         for player in &players {
-            let packet = postgame_packet(player.uuid, &self.votes, players.len(), keep_playing.clone());
+            let mut packet = postgame_packet(player.uuid, &self.votes, players.len(), keep_playing.clone());
+            if !self.auto_wins.is_empty() {
+                let keep = super::ready::vote_id(VoteChoice::KeepPlaying);
+                packet.vote_options.retain(|option| option.id != keep);
+            }
             send(host, player.uuid, encode_update_v2(&packet));
         }
     }
@@ -1967,10 +2035,15 @@ impl Session {
         };
         let teams = self.sidebar_teams(&host.players());
         let first_win = self.rules.end_when == EndWhen::FirstWin;
-        self.sidebar_end = Some(super::sidebar::End {
-            reason,
-            message: super::sidebar::end_message(&teams, winner.as_deref(), first_win),
+        let mut message = super::sidebar::end_message(&teams, winner.as_deref(), first_win);
+        let by_stalemate = winner.as_ref().is_some_and(|key| {
+            self.auto_wins.iter().rev().find(|(team, _)| team == key).is_some_and(|&(_, by_stalemate)| by_stalemate)
         });
+        if let Some(message) = message.as_mut().filter(|_| by_stalemate) {
+            message.key = "bingo.game.end.completed_card_by_stalemate";
+            message.fallback = "%s won by stalemate.";
+        }
+        self.sidebar_end = Some(super::sidebar::End { reason, message });
         self.record_game(host, winner.as_deref());
         Self::clear_saved_game(host);
         self.end_winner = Some(winner.clone());
@@ -2076,11 +2149,16 @@ impl Session {
         self.owners.clear();
         self.seen.clear();
         self.reached.clear();
+        self.auto_wins.clear();
+        self.stalemate_ended = false;
         self.votes.clear();
         self.vote_order.clear();
         if let Some((end_when, win_condition)) = self.resume_saved.take() {
             self.rules.end_when = end_when;
             self.rules.win_condition = win_condition;
+        }
+        if let Some(behaviour) = self.resume_stalemate.take() {
+            self.rules.stalemate = behaviour;
         }
         self.progress.clear();
         self.persistent.clear();
@@ -2204,12 +2282,13 @@ impl Session {
             let none: &[usize] = &[];
             let found = self.progress.get(viewer).map_or(none, |progress| progress.found.as_slice());
             let item_id = |item: &str| host.item_numeric_id(item);
-            return objectives::card_from_objectives(viewer, &squares, found, &item_id, &objectives::Tags::new(), should_notify).ok();
+            let tiles = objectives::card_from_objectives(viewer, &squares, found, &item_id, &objectives::Tags::new(), should_notify).ok()?;
+            return Some(if self.rules.mode.lockout() { lock_tiles(tiles, viewer, &self.found_on(index)) } else { tiles });
         }
         let found = self.found_on(index);
         let item_id = |item: &str| host.item_numeric_id(item);
         let views = self.views_for(Some(viewer));
-        Some(wire::card_tiles_seen(viewer, card, &found, &views, &item_id, should_notify))
+        Some(wire::card_tiles_locked(viewer, card, &found, &views, &item_id, should_notify, self.rules.mode.lockout()))
     }
 
     /// Every square as `viewer` sees it (hidden-items mode, see `hidden_consume::tile_views`). `None` is a player on no
@@ -2250,7 +2329,7 @@ impl Session {
         let standing = self.standing(team);
         let before: Vec<usize> = self.progress.get(team).map(|progress| progress.found.clone()).unwrap_or_default();
         let mut found = before.clone();
-        let inventory_mode = self.rules.mode == Mode::Inventory;
+        let inventory_mode = self.rules.mode.inventory();
         let tags = objectives::Tags::new();
         if self.objective_runtime.len() <= index {
             self.objective_runtime.resize_with(index + 1, Runtime::default);
@@ -2261,8 +2340,10 @@ impl Session {
             let runtime = &mut self.objective_runtime[index];
             objectives::update_team(&squares, &mut found, &members, &ctx, runtime, inventory_mode)
         };
-        let claimed: Vec<usize> = if self.rules.mode == Mode::Lockout {
+        let claimed: Vec<usize> = if self.rules.mode.lockout() {
             let Some(owners) = self.owners.get_mut(index) else { return };
+            let dropped: Vec<usize> = before.iter().filter(|square| !found.contains(square)).copied().collect();
+            release_lockout(owners, team, &dropped);
             scoring::claim_lockout(owners, team, &newly)
         } else {
             newly.clone()
@@ -2282,7 +2363,10 @@ impl Session {
             self.announce_find(host, &texts::objective_captured(&name, &label));
         }
         self.send_tiles_after_find(host, team);
-        self.send_score_to_all(host, team);
+        self.send_lost(host, team, removed.len());
+        if !claimed.is_empty() {
+            self.send_score_to_all(host, team);
+        }
         self.announce_lines(host, team, &standing);
         self.check_goals(host);
         self.announce_leader(host, &standing);
@@ -2327,7 +2411,7 @@ impl Session {
             .iter()
             .map(|(item, &count)| HeldStack { item: item.clone(), count, bingo_ignore: false, nested: Vec::new() })
             .collect();
-        let inventory = self.rules.mode == Mode::Inventory;
+        let inventory = self.rules.mode.inventory();
         for item in items {
             for (taken, count) in hidden_consume::consume_on_score(&mut stacks, item, 1, self.rules.hidden_consume, inventory, true) {
                 host.command(&format!("clear {name} {taken} {count}"));
@@ -2351,6 +2435,18 @@ impl Session {
         for player in host.players() {
             let on_team = self.teams.team_of(player.uuid) == Some(team);
             send(host, player.uuid, wire::score_update(on_team, team, score.clone()));
+        }
+    }
+
+    /// One `scored_item_lost` per square a team lost, to its own players (`ScoreUpdateService.sendItemLost`): their
+    /// client plays the lost sound. A loss sends no score packet, which would play a capture sound.
+    fn send_lost(&self, host: &mut dyn ServerHost, team: &str, squares: usize) {
+        for player in host.players() {
+            if self.teams.team_of(player.uuid) == Some(team) {
+                for _ in 0..squares {
+                    send(host, player.uuid, wire::item_lost());
+                }
+            }
         }
     }
 
@@ -2829,6 +2925,7 @@ impl Session {
             Mode::Standard => "standard",
             Mode::Inventory => "inventory",
             Mode::Lockout => "lockout",
+            Mode::LockoutInventory => "lockout, inventory",
         };
         let end = match self.rules.end_when {
             EndWhen::Never => "never".to_string(),
@@ -2938,6 +3035,9 @@ impl Session {
         if self.game.status() != GameStatus::Postgame {
             return "The game can be resumed only after it ends.".to_string();
         }
+        if !self.auto_wins.is_empty() {
+            return "A game won by a stalemate cannot be resumed.".to_string();
+        }
         let ended_by_rule = if self.is_multi() {
             round_ends(self.rules.end_when, &self.rounds_view())
         } else {
@@ -2952,6 +3052,10 @@ impl Session {
                     resume::Resume::InfiniteMode => self.rules.win_condition = WinCondition::Infinite,
                     resume::Resume::KeepPlaying if ended_by_rule => self.rules.end_when = EndWhen::Never,
                     resume::Resume::KeepPlaying | resume::Resume::IncreaseTimeLimit => {}
+                }
+                if std::mem::take(&mut self.stalemate_ended) {
+                    self.resume_stalemate.get_or_insert(self.rules.stalemate);
+                    self.rules.stalemate = StalemateBehavior::Nothing;
                 }
                 self.votes.clear();
         self.vote_order.clear();
@@ -3015,6 +3119,40 @@ fn stalemate_end_reason(cause: EndCause) -> Line {
         EndCause::Stalemate => texts::stalemate_reason(),
         EndCause::Lockout => texts::lockout_reason(),
         EndCause::ImpossibleGoal => texts::soft_locked_reason(),
+    }
+}
+
+/// Lockout on a card of objective squares: the squares another team has and `viewer` has not are locked and name it.
+fn lock_tiles(
+    (path, payload): (&'static str, Vec<u8>),
+    viewer: &str,
+    found_by: &[(&str, &[usize])],
+) -> (&'static str, Vec<u8>) {
+    let Ok(mut packet) = crate::buf::decode(&payload, crate::update_card_tiles::CardTilesPacket::read) else {
+        return (path, payload);
+    };
+    for (index, tile) in &mut packet.tiles {
+        let square = *index as usize;
+        let others: Vec<String> = found_by
+            .iter()
+            .filter(|entry| entry.0 != viewer && entry.1.contains(&square))
+            .map(|entry| entry.0.to_string())
+            .collect();
+        if others.is_empty() || found_by.iter().any(|entry| entry.0 == viewer && entry.1.contains(&square)) {
+            continue;
+        }
+        tile.is_locked = true;
+        tile.team_keys = others;
+    }
+    (path, crate::buf::encode(|w| packet.write(w).expect("update_card_tiles: a tile fails to write")))
+}
+
+/// Frees the squares `team` owns among `lost` (lockout with inventory mode).
+fn release_lockout(owners: &mut HashMap<usize, String>, team: &str, lost: &[usize]) {
+    for square in lost {
+        if owners.get(square).is_some_and(|owner| owner == team) {
+            owners.remove(square);
+        }
     }
 }
 

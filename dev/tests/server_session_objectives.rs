@@ -256,6 +256,10 @@ fn in_lockout_the_first_team_to_hold_a_square_keeps_it() {
     host.advancements.insert((ALICE, ARBALISTIC_ID.into()));
     poll(&mut host, &mut session);
     assert!(is_found(&last_tiles(&host, ALICE), ARBALISTIC_ID));
+    // An objective square is locked on the other team's card too, and names its owner.
+    let blue = last_tiles(&host, BOB);
+    assert!(tile(&blue, ARBALISTIC_ID).is_locked);
+    assert_eq!(tile(&blue, ARBALISTIC_ID).team_keys, ["bingo_red"]);
     host.advancements.insert((BOB, ARBALISTIC_ID.into()));
     poll(&mut host, &mut session);
     assert!(!is_found(&last_tiles(&host, BOB), ARBALISTIC_ID));

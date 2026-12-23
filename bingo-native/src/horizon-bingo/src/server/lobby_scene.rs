@@ -358,8 +358,8 @@ pub fn panel_command(action: PanelAction, state: &PanelState) -> Option<String> 
         PanelAction::TimeFewer => (minutes > 0).then(|| time((minutes - 1) / TIME_STEP * TIME_STEP)),
         PanelAction::TimeMore => (minutes < MAX_TIME).then(|| time((minutes / TIME_STEP + 1) * TIME_STEP)),
         PanelAction::Difficulty(index) => difficulty::PRESETS.get(index).filter(|_| index < PANEL_DIFFICULTIES).map(|(name, _)| format!("difficulty {name}")),
-        PanelAction::Mode(PanelMode::Lockout) => Some(format!("mode lockout {}", on_off(state.mode == Mode::Lockout))),
-        PanelAction::Mode(PanelMode::Inventory) => Some(format!("mode inventory {}", on_off(state.mode == Mode::Inventory))),
+        PanelAction::Mode(PanelMode::Lockout) => Some(format!("mode lockout {}", on_off(state.mode.lockout()))),
+        PanelAction::Mode(PanelMode::Inventory) => Some(format!("mode inventory {}", on_off(state.mode.inventory()))),
         PanelAction::Mode(PanelMode::HiddenItems) => Some(format!("mode hidden_items {}", on_off(state.hidden_items))),
         PanelAction::Mode(PanelMode::ConsumeItems) => Some(format!("mode consume_items {}", on_off(state.consume_items))),
     }
@@ -622,8 +622,8 @@ fn tile_label(tile: Tile, state: &PanelState, ink: &str) -> String {
 /// Whether a switch tile is on for the panel's `state`.
 fn tile_on(tile: Tile, state: &PanelState) -> bool {
     match tile {
-        Tile::Mode(PanelMode::Lockout) => state.mode == Mode::Lockout,
-        Tile::Mode(PanelMode::Inventory) => state.mode == Mode::Inventory,
+        Tile::Mode(PanelMode::Lockout) => state.mode.lockout(),
+        Tile::Mode(PanelMode::Inventory) => state.mode.inventory(),
         Tile::Mode(PanelMode::HiddenItems) => state.hidden_items,
         Tile::Mode(PanelMode::ConsumeItems) => state.consume_items,
         Tile::Difficulty(index) => state.difficulty == Some(index),

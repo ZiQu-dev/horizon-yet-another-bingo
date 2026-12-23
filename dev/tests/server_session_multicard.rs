@@ -37,6 +37,7 @@ struct FakeHost {
     online: Vec<Player>,
     sent: Vec<Sent>,
     broadcasts: Vec<String>,
+    told: Vec<String>,
     commands: Vec<String>,
     files: HashMap<String, String>,
 }
@@ -56,7 +57,9 @@ impl ServerHost for FakeHost {
         self.sent.push(Sent { player, path: path.to_string(), payload });
     }
 
-    fn tell(&mut self, _player: u128, _line: &str) {}
+    fn tell(&mut self, _player: u128, line: &str) {
+        self.told.push(line.to_string());
+    }
 
     fn broadcast(&mut self, line: &str) {
         self.broadcasts.push(line.to_string());
@@ -297,8 +300,9 @@ fn stalemate_end_game_ends_a_lockout_round_with_no_possible_win() {
 fn stalemate_reroll_card_gives_every_team_a_new_card_and_carries_on() {
     let (mut session, mut host, names) = lockout_round(&["stalemate reroll_card"]);
     assert!(status(&mut session, &mut host).contains("Playing"));
-    let lines = host.take_broadcasts();
-    assert!(lines.contains(&"A stalemate: every team on the card gets a new card.".to_string()), "{lines:?}");
+    let notice = "It looks like you've reached a stalemate. The game will continue on a new card because \
+                  'Stalemate: End Game' is turned off.";
+    assert_eq!(host.told.iter().filter(|line| *line == notice).count(), 2, "{:?}", host.told);
     let red_card = tiles_names(&host, ALICE);
     assert_ne!(red_card, names, "Red plays a new card");
     assert_eq!(tiles_names(&host, BOB), red_card, "Blue plays the same new card");

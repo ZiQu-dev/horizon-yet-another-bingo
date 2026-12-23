@@ -288,6 +288,7 @@ pub fn mode_text(mode: Mode) -> &'static str {
         Mode::Standard => "standard",
         Mode::Inventory => "inventory",
         Mode::Lockout => "lockout",
+        Mode::LockoutInventory => "lockout, inventory",
     }
 }
 
@@ -468,7 +469,7 @@ fn root(view: &View) -> Vec<(usize, Slot)> {
                 "minecraft:chest",
                 "Inventory",
                 "A square counts only while its item is held.",
-                rules.mode == Mode::Inventory,
+                rules.mode.inventory(),
                 "mode inventory",
             ),
         ),
@@ -479,7 +480,7 @@ fn root(view: &View) -> Vec<(usize, Slot)> {
                 "minecraft:iron_bars",
                 "Lockout",
                 "An item found by one team is lost to the others.",
-                rules.mode == Mode::Lockout,
+                rules.mode.lockout(),
                 "mode lockout",
             ),
         ),
