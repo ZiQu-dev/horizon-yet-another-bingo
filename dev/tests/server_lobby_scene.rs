@@ -207,7 +207,7 @@ fn a_rule_tile_runs_the_command_for_the_rules_as_they_are_and_nothing_at_the_end
     assert_eq!(command(PanelAction::TimeMore, &with_time(Some(50))), Some("timelimit 60".to_owned()));
     assert_eq!(command(PanelAction::TimeMore, &with_time(Some(360))), None);
     assert_eq!(command(PanelAction::TimeFewer, &with_time(Some(60))), Some("timelimit 45".to_owned()));
-    assert_eq!(command(PanelAction::TimeFewer, &with_time(Some(50))), Some("timelimit 45".to_owned()));
+    assert_eq!(command(PanelAction::TimeFewer, &with_time(Some(50))), Some("timelimit 30".to_owned()));
     assert_eq!(command(PanelAction::TimeFewer, &with_time(Some(15))), Some("timelimit off".to_owned()));
     assert_eq!(command(PanelAction::TimeFewer, &with_time(None)), None);
     // The presets, in the original's order, and the four mode switches (a click turns the one shown on off).

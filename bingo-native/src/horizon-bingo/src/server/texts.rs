@@ -432,6 +432,16 @@ pub fn lobby_panel_time_limit() -> Line {
     Line::new("bingo.options.time_limit", "Time Limit", &[])
 }
 
+/// `Set 'Time Limit' = %s` (`OptionsService.broadcastTimeLimitChanged`): the new limit as `formatString` writes it, or
+/// `Off`.
+pub fn time_limit_changed(secs: Option<i32>) -> Line {
+    let value = match secs {
+        Some(secs) => duration_text(i64::from(secs) * 1000),
+        None => "Off".to_string(),
+    };
+    Line::new("bingo.options.notify_changed", "Set '%s' = %s", &["Time Limit", &value])
+}
+
 /// The time limit as the value tile shows it: `Off`, or hours and minutes as the original writes them (`1h 30m`).
 pub fn lobby_panel_time_value(minutes: Option<u32>) -> Line {
     match minutes {

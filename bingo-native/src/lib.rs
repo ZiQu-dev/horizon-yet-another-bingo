@@ -14,9 +14,8 @@ use mod_api::{
     PlayerLoggedInEvent, PlayerLoggedOutEvent,
     RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent,
-    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerAboutToStartEvent, ServerChatEvent, ServerHost, ServerTickEvent,
+    ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerAboutToStartEvent, ServerChatEvent, ServerHost, ServerStoppingEvent, ServerTickEvent,
     EntityRef, HostSide, RightClickBlockEvent, HudMode, Identifier, ItemKey, LevelsResetEvent, SoundPlay, Text,
-    ServerStoppingEvent,
 };
 use std::{
     collections::HashMap,
@@ -866,6 +865,11 @@ impl Hooks for Mod {
         server::server_tick(host, event.phase.clone());
     }
 
+    /// The players are still connected and the world is loaded: the game's clock is saved.
+    fn server_stopping(&self, host: &mut dyn ServerHost, _: &mut ServerStoppingEvent) {
+        server::server_stopping(host);
+    }
+
     fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
         server::player_logged_in(host, event.player, event.name);
     }
@@ -903,10 +907,6 @@ impl Hooks for Mod {
 
     fn server_about_to_start(&self, _host: &mut dyn ServerHost, _event: &mut ServerAboutToStartEvent) {
         server::server_about_to_start();
-    }
-
-    fn server_stopping(&self, host: &mut dyn ServerHost, _event: &mut ServerStoppingEvent) {
-        server::server_stopping(host);
     }
 
     /// The vanilla worlds were reset for a game: the lobby flow puts the players into the new overworld and begins.

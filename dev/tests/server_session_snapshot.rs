@@ -1,6 +1,7 @@
 //! Persistence of a running game (`game-state.json`): the snapshot of the session, its restore after a restart, and the
 //! points where the file is written or emptied. A restart is a new session on the files of the old one. Expected values
-//! are counted by hand: 20 ticks per second, so 130 ticks is 6500 ms and a 600 s limit then shows 593 s; a countdown of
+//! are counted by hand: 20 ticks per second, so 130 ticks is 6500 ms and a limit of 10 minutes set then leaves 600.5 s
+//! (the time already played, rounded up to 7 s, is added); a countdown of
 //! 0 starts play at once; the default card has 9 squares of tier C and 16 of tier D.
 use std::collections::HashMap;
 
@@ -195,7 +196,7 @@ fn lockout_round(host: &mut FakeHost, session: &mut Session) -> Vec<String> {
     assert_eq!(run(session, host, Some(CAROL), "spectator"), "You are now a spectator.");
     assert!(run(session, host, Some(ALICE), "goal items 6").contains("Goal: 6 item(s)"));
     assert!(run(session, host, Some(ALICE), "mode lockout").contains("Mode: lockout"));
-    assert_eq!(run(session, host, Some(ALICE), "timelimit 10"), "Time limit set to 10 minutes");
+    assert_eq!(run(session, host, Some(ALICE), "timelimit 10"), "Set 'Time Limit' = 10m 00s");
     assert_eq!(run(session, host, Some(ALICE), "start"), "Starting the game...");
     let names = card_names(host, ALICE);
     host.take_commands();
@@ -400,13 +401,13 @@ fn the_elapsed_time_of_a_restored_game_is_the_saved_one_not_the_wall_clock() {
     let mut host = FakeHost::default();
     let mut session = Session::new(options(7, 0, None));
     lobby(&mut host, &mut session, &[(ALICE, "Alice")], &[(ALICE, "red")]);
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "timelimit 10"), "Time limit set to 10 minutes");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "timelimit 10"), "Set 'Time Limit' = 10m 00s");
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "start"), "Starting the game...");
     for _ in 0..130 {
         session.tick(&mut host);
     }
     // The time limit changed during play is a save point, so the file holds the 130 ticks.
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "timelimit 10"), "Time limit set to 10 minutes");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "timelimit 10"), "Set 'Time Limit' = 10m 00s");
     assert_eq!(saved(&host).unwrap()["elapsedTicks"], json!(130));
 
     // Ten minutes of wall clock pass while the server is down.
@@ -415,13 +416,13 @@ fn the_elapsed_time_of_a_restored_game_is_the_saved_one_not_the_wall_clock() {
     after.online = vec![player(ALICE, "Alice")];
     let mut session = Session::new(options(7, 0, None));
     session.on_join(&mut after, &player(ALICE, "Alice"));
-    assert_eq!(run(&mut session, &mut after, None, "status"), "Status: Playing. Time left: 593 s.\nRed: 1 players, 0 items, 0 lines");
+    assert_eq!(run(&mut session, &mut after, None, "status"), "Status: Playing. Time left: 600 s.\nRed: 1 players, 0 items, 0 lines");
 
-    // Twenty more ticks: 150 ticks in all, 7500 ms, so 592.5 s are left.
+    // Twenty more ticks: 150 ticks in all, 7500 ms, so 599.5 s are left.
     for _ in 0..20 {
         session.tick(&mut after);
     }
-    assert!(run(&mut session, &mut after, None, "status").starts_with("Status: Playing. Time left: 592 s."));
+    assert!(run(&mut session, &mut after, None, "status").starts_with("Status: Playing. Time left: 599 s."));
 }
 
 #[test]
@@ -566,7 +567,7 @@ fn a_game_that_runs_out_of_time_is_saved_as_ended_at_tick_1200() {
     let mut host = FakeHost::default();
     let mut session = Session::new(options(7, 0, None));
     lobby(&mut host, &mut session, &[(ALICE, "Alice")], &[(ALICE, "red")]);
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "timelimit 1"), "Time limit set to 1 minutes");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "timelimit 1"), "Set 'Time Limit' = 01m 00s");
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "start"), "Starting the game...");
     // One minute is 1200 ticks. The game is still running, and still saved, one tick before the end.
     for _ in 0..1199 {
@@ -611,7 +612,7 @@ fn the_saved_game_is_written_when_play_begins_and_at_each_change_during_play() {
     assert!(members.as_array().unwrap().contains(&json!({ "uuid": uuid(CAROL), "team": "bingo_red" })), "{members}");
 
     // The time limit set during play is saved in seconds.
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "timelimit 5"), "Time limit set to 5 minutes");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "timelimit 5"), "Set 'Time Limit' = 05m 00s");
     assert_eq!(saved(&host).unwrap()["timeLimitSecs"], json!(300));
 }
 

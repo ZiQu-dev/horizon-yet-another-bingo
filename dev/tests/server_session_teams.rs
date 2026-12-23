@@ -548,7 +548,7 @@ fn commands_outside_their_state_fail_and_change_nothing() {
     assert!(host.take_commands().is_empty());
 
     // The time limit can still change during play.
-    assert!(run(&mut session, &mut host, Some(ALICE), "timelimit 5").starts_with("Time limit set"));
+    assert!(run(&mut session, &mut host, Some(ALICE), "timelimit 5").starts_with("Set 'Time Limit'"));
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "end"), "Stopped the game!");
     host.take();
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "timelimit 5"), "The time limit can be changed only in Pregame or Playing.");

@@ -400,7 +400,7 @@ fn the_boss_bar_follows_the_bossbar_setting_of_each_player() {
         lobby(&mut host, &mut session, &[(ALICE, "Alice"), (BOB, "Bob")], &[(ALICE, "red"), (BOB, "blue")]);
         let said = if alice_wants_bar { "On" } else { "Off" };
         assert_eq!(run(&mut session, &mut host, Some(ALICE), &format!("prefs bossbar {}", said.to_lowercase())), format!("Set 'Bossbar' = {said}"));
-        assert!(run(&mut session, &mut host, None, "timelimit 1").starts_with("Time limit set to 1"));
+        assert!(run(&mut session, &mut host, None, "timelimit 1").starts_with("Set 'Time Limit' = 01m 00s"));
         run(&mut session, &mut host, Some(ALICE), "start");
         host.take();
 
