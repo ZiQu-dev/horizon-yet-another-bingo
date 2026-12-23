@@ -507,6 +507,22 @@ fn after_a_game_players_are_creative_without_the_card_hud_and_survival_again_on_
 }
 
 #[test]
+fn ending_a_game_by_command_leaves_the_players_in_the_world() {
+    let mut host = FakeHost { lobby: Some(Lobby::default()), ..Default::default() };
+    let mut session = Session::new(options());
+    join(&mut session, &mut host, ALICE, "Alice");
+    run(&mut session, &mut host, ALICE, "join red");
+    run(&mut session, &mut host, ALICE, "start");
+    session.tick(&mut host);
+    session.levels_reset(&mut host);
+    session.tick(&mut host);
+    host.lobby.as_mut().unwrap().in_vanilla = vec![ALICE];
+    run(&mut session, &mut host, ALICE, "end");
+    session.tick(&mut host);
+    assert_eq!(host.lobby.as_ref().unwrap().in_vanilla, [ALICE]);
+}
+
+#[test]
 fn after_a_game_the_spectator_command_switches_between_spectator_and_creative() {
     let mut host = FakeHost { lobby: Some(Lobby::default()), ..Default::default() };
     let mut session = Session::new(options());

@@ -1828,8 +1828,8 @@ impl Session {
                         None => Some("RCON".to_owned()),
                     };
                     self.end_reason = Some(texts::stopped_reason(&name.unwrap_or_else(|| "[unknown]".to_owned())));
+                    // The players stay where they are, as after any other end: only a reset takes them to the lobby.
                     self.dispatch(host, events);
-                    self.send_to_lobby(host);
                     self.say(texts::end_success())
                 }
                 Err(_) => "The game is not Playing.".to_string(),
