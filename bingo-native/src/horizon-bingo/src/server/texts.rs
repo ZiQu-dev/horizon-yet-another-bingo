@@ -70,6 +70,11 @@ impl Line {
     }
 }
 
+/// The boss bar's name (`BossBarController`): `Time Remaining: %s or %s`, the time left and the goal.
+pub fn bossbar_title(time: &str, goal: &str) -> Line {
+    Line::new("bingo.bossbar.time_remaining_or_goal", "Time Remaining: %s or %s", &[time, goal])
+}
+
 /// `%s got %s`: a player's find (`GameMessageService.createItemScoredMessage`, the original's `captured_item`). The item is
 /// its name in brackets, which a client shows in its own language: `item_key` is that name's translation key, and `item`
 /// the item's English path, such as `copper_torch`.

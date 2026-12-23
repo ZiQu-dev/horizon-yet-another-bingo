@@ -356,21 +356,7 @@ pub fn card_tiles_seen(
     item_id: &dyn Fn(&str) -> Option<i32>,
     should_notify: bool,
 ) -> (&'static str, Vec<u8>) {
-    card_tiles_locked(viewer_team, card, found_by, views, item_id, should_notify, false)
-}
-
-/// [`card_tiles_seen`] where `lockout` locks the squares another team has and the viewer's team has not, hidden or
-/// not (`CardViewService.getTileState`, `isLocked`).
-pub fn card_tiles_locked(
-    viewer_team: &str,
-    card: &Card,
-    found_by: &[(&str, &[usize])],
-    views: &[TileView],
-    item_id: &dyn Fn(&str) -> Option<i32>,
-    should_notify: bool,
-    lockout: bool,
-) -> (&'static str, Vec<u8>) {
-    encode_card_tiles(&card_tiles_seen_packet(viewer_team, card, found_by, views, item_id, should_notify, lockout))
+    encode_card_tiles(&card_tiles_seen_packet(viewer_team, card, found_by, views, item_id, should_notify))
 }
 
 /// The packet's bytes, with its channel.
@@ -386,7 +372,6 @@ pub fn card_tiles_seen_packet(
     views: &[TileView],
     item_id: &dyn Fn(&str) -> Option<i32>,
     should_notify: bool,
-    lockout: bool,
 ) -> CardTilesPacket {
     assert_eq!(card.squares.len(), CARD_SQUARES, "a card has {CARD_SQUARES} squares");
     assert_eq!(views.len(), CARD_SQUARES, "a view per square");
@@ -401,12 +386,8 @@ pub fn card_tiles_seen_packet(
         .enumerate()
         .map(|(index, (objective, view))| {
             let is_found = viewer_found.contains(&index);
-            let is_locked = lockout
-                && !is_found
-                && objective.item != FREE_SPACE
-                && found_by.iter().any(|entry| entry.0 != viewer_team && entry.1.contains(&index));
             let tile = if view.hidden {
-                CardTile { is_locked, ..hidden_tile(view.tier) }
+                hidden_tile(view.tier)
             } else {
                 let other_teams: Vec<String> = found_by
                     .iter()
@@ -427,7 +408,7 @@ pub fn card_tiles_seen_packet(
                     name: Some(item_name(&objective.item)),
                     lore: vec![tile_lore(objective.tier, index)],
                     is_hidden: false,
-                    is_locked,
+                    is_locked: false,
                     is_flashing: false,
                     progress: if is_found { 1.0 } else { 0.0 },
                     team_keys: other_teams,

@@ -8,7 +8,7 @@
 //!   `teamsAchieved`). A hidden square has no id, name, lore, action or image; its tier is shown only when
 //!   `showHiddenTiers` is on (options/BingoOptions.kt:49, default off). Nothing is hidden in POSTGAME or for a
 //!   finished team. A player on no team sees every square hidden (team == null).
-//!   Free space is not hidden in the original; the native card has no free space, so nothing is exempt here.
+//!   Free space is not hidden.
 //! - `teamsSeen` only grows (card/objective/ObjectiveService.kt:141), so a square stays seen after its item leaves.
 //! - consume items: `ScoredItemCheck.updateScores` (scoring/ScoredItemCheck.kt:98-101) takes the scored item from the
 //!   inventory of the team player who captured it (the latest capture among the team, `maxByOrNull`, line 93). It
@@ -23,7 +23,7 @@
 use serde_json::{Map, Value};
 
 use crate::card_tile::TierLabel;
-use crate::server::types::Card;
+use crate::server::types::{Card, FREE_SPACE};
 
 /// The key of the hidden-items flag in the card options object (the original's property name).
 pub const HIDDEN_ITEMS_KEY: &str = "isHiddenItemsMode";
@@ -133,7 +133,7 @@ pub fn tile_views(
         .iter()
         .enumerate()
         .map(|(index, square)| {
-            let hidden = is_hidden(modes.hidden_items, index, viewer, postgame);
+            let hidden = square.item != FREE_SPACE && is_hidden(modes.hidden_items, index, viewer, postgame);
             TileView {
                 index,
                 hidden,

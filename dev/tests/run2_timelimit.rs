@@ -29,6 +29,7 @@ struct FakeHost {
     broadcasts: Vec<String>,
     files: HashMap<String, String>,
     /// Who sees a boss bar now.
+    titles: Vec<String>,
     bars: std::collections::BTreeSet<(u128, String)>,
 }
 
@@ -49,8 +50,9 @@ impl ServerHost for FakeHost {
         Some(item.len() as i32)
     }
     fn command(&mut self, _line: &str) {}
-    fn boss_bar(&mut self, player: u128, id: &str, _title: &str, _progress: f32, visible: bool) {
+    fn boss_bar(&mut self, player: u128, id: &str, title: &str, _progress: f32, visible: bool) {
         if visible {
+            self.titles.push(title.to_string());
             self.bars.insert((player, id.to_string()));
         } else {
             self.bars.remove(&(player, id.to_string()));
@@ -449,11 +451,14 @@ fn a_crash_during_play_loses_at_most_ten_seconds() {
 }
 
 #[test]
-fn turning_the_limit_off_during_play_takes_the_time_bar_away() {
+fn turning_the_limit_off_during_play_keeps_the_bar_without_a_time() {
     let (mut session, mut host) = start(&["timelimit 5"]);
     ticks(&mut session, &mut host, 10);
     assert_eq!(host.bars.len(), 2);
     run(&mut session, &mut host, "timelimit off");
     ticks(&mut session, &mut host, 10);
-    assert!(host.bars.is_empty(), "{:?}", host.bars);
+    // `BossBarController` updates the bar whether or not there is a limit; its title then says there is none
+    // (`formatTimeRemaining`, `TimerNoTimeLimit`).
+    assert_eq!(host.bars.len(), 2, "{:?}", host.bars);
+    assert!(host.titles.last().is_some_and(|title| title.contains("No Time Limit")), "{:?}", host.titles.last());
 }

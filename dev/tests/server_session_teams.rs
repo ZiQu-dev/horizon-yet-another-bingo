@@ -218,8 +218,6 @@ fn two_teams_share_one_card_and_each_sees_the_others_finds_as_taken_by_them() {
     assert_eq!(bob.display[0].1.team_color.as_deref(), Some("BLUE"));
     assert_eq!(bob.display[0].1.players.iter().map(|p| p.uuid).collect::<Vec<_>>(), [BOB]);
 
-    assert_eq!(decode(&only(&begin, ALICE, "open_card"), CardOpenPacket::read).unwrap().team_key.as_deref(), Some("bingo_red"));
-    assert_eq!(decode(&only(&begin, BOB, "open_card"), CardOpenPacket::read).unwrap().team_key.as_deref(), Some("bingo_blue"));
     let alice_tiles = tiles_of(&only(&begin, ALICE, "update_card_tiles"));
     let bob_tiles = tiles_of(&only(&begin, BOB, "update_card_tiles"));
     assert_eq!(alice_tiles.team_key.as_deref(), Some("bingo_red"));
@@ -326,11 +324,10 @@ fn a_player_on_no_team_blocks_the_start_until_ignore_warnings_makes_them_a_spect
     assert_eq!(commands.iter().filter(|c| c.starts_with("team ")).count(), 6, "Carol is not added to any team");
     assert!(commands.contains(&"gamemode spectator Carol".to_string()), "Carol watches in spectator mode");
 
-    // Carol watches: both teams and both cards, no card of her own, and no team in her scores.
+    // Carol watches: both teams with their cards, and no team in her scores.
     let begin = host.take();
     assert_eq!(decode(&only(&begin, CAROL, "display_cards"), CardDisplayPacket::read).unwrap().display.len(), 2);
     assert_eq!(count(&begin, CAROL, "update_card_tiles"), 2);
-    assert_eq!(decode(&only(&begin, CAROL, "open_card"), CardOpenPacket::read).unwrap().team_key, None);
     assert!(payloads(&begin, CAROL, "score_update").iter().all(|p| !score_of(p).is_viewer_on_team));
 }
 
@@ -498,7 +495,7 @@ fn the_boss_bar_of_each_team_shows_the_time_left_every_ten_ticks_and_is_hidden_a
     let bars = host.take_bars();
     assert_eq!(bars.len(), 2, "one bar for each member");
     let (player_a, id_a, title_a, progress_a, visible_a) = &bars[0];
-    assert_eq!((*player_a, id_a.as_str(), title_a.as_str(), *visible_a), (ALICE, "bingo:bingo_red", "00:59 left", true));
+    assert_eq!((*player_a, id_a.as_str(), title_a.as_str(), *visible_a), (ALICE, "bingo:bingo_red", "Time Remaining: 00m 59s or 1 line", true));
     assert!((progress_a - 59_500.0 / 60_000.0).abs() < 1e-6);
     let (player_b, id_b, _, progress_b, visible_b) = &bars[1];
     assert_eq!((*player_b, id_b.as_str(), *visible_b), (BOB, "bingo:bingo_blue", true));

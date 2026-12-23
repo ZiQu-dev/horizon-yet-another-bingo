@@ -34,10 +34,11 @@ use super::stats::{self, Captures};
 use super::store::{self, HistoryEntry, HistoryPlayer, HistoryTeam};
 use super::scoring;
 use super::teams::{self, Teams};
-use super::types::{Card, Objective, Player, TeamProgress, CARD_SQUARES};
+use super::types::{Card, Objective, Player, TeamProgress, CARD_SQUARES, FREE_SPACE};
 use super::wire;
-use crate::buf::decode;
-use crate::card_tile::TierLabel;
+use crate::buf::{decode, encode};
+use crate::card_tile::{CardTile, TierLabel};
+use crate::update_card_tiles::CardTilesPacket;
 use crate::game::GameStatus;
 use crate::item::ItemStack;
 use crate::game_over::ScoreRanking;
@@ -45,8 +46,12 @@ use crate::ready::SetReadyPacket;
 use crate::update_settings::PlayerSettings;
 use crate::score_update::TeamScore;
 use crate::text::Text;
+use crate::nbt::Nbt;
+use crate::display_cards::{CardDisplay, CardDisplayPacket, PlayerProfile};
 use serde_json::{json, Map, Value};
 
+/// `CardViewService.FLASHING_DURATION`: a scored tile flashes for 4 seconds.
+const FLASH_TICKS: u64 = 80;
 /// The entity tag that marks the players spread at the start for the moment the command runs.
 const SPREAD_TAG: &str = "bingo_spread";
 /// Files in the mod's data folder.
@@ -224,6 +229,9 @@ pub struct Session {
     /// runs the card HUD (the original's `CardViewService.supportsCardHud`). Not read from the saved settings, which
     /// keep the players of earlier sessions. Cleared when the player leaves.
     hud: HashSet<u128>,
+    /// What each player's card HUD was last sent before play (the bytes of its packets), by player, so the lobby's
+    /// cards go out only when they change.
+    lobby_cards: HashMap<u128, Vec<u8>>,
     /// The tick each player joined at, for the lobby book's wait for the client's answer (see `give_lobby_books`).
     joined_at: HashMap<u128, u64>,
     /// Players the night vision controller has given the effect and not taken it back from. Not saved: after a restart a
@@ -319,6 +327,7 @@ impl Session {
             flashes: Flashes::default(),
             books_given: HashSet::new(),
             hud: HashSet::new(),
+            lobby_cards: HashMap::new(),
             joined_at: HashMap::new(),
             night_vision: BTreeSet::new(),
             score_updated: BTreeMap::new(),
@@ -662,7 +671,6 @@ impl Session {
                 host.command(&format!("gamemode {} {}", self.postgame_mode(player.uuid), player.name));
                 self.send_round(host, player.uuid);
                 self.send_game_over(host, player.uuid, true);
-                self.send_postgame_cards(host, player.uuid);
                 self.send_vote_updates(host);
             }
             GameStatus::Starting => {
@@ -717,6 +725,7 @@ impl Session {
     /// complete without them.
     pub fn on_leave(&mut self, host: &mut dyn ServerHost, player: u128) {
         self.hud.remove(&player);
+        self.lobby_cards.remove(&player);
         self.joined_at.remove(&player);
         self.lobby_wanted.remove(&player);
         self.ready.remove(player);
@@ -1086,6 +1095,8 @@ impl Session {
             if !finished {
                 continue;
             }
+            // A team that has finished views every card (`TeamWinnerEvent` resends them).
+            self.send_card_views(host, player.uuid);
             host.tell_spans(player.uuid, std::slice::from_ref(&wait));
             if host.is_operator(player.uuid) {
                 host.tell_spans(player.uuid, std::slice::from_ref(&operator));
@@ -1093,11 +1104,15 @@ impl Session {
         }
     }
 
-    /// With hidden items, a team that has finished sees its whole card at once.
+    /// A team that has finished views every card (`CardViewService.isViewingSpectatorCards`), its own with nothing hidden.
     fn reveal_finished(&self, host: &mut dyn ServerHost, teams: &[String]) {
-        if self.rules.hidden_consume.hidden_items {
-            for team in teams {
-                self.send_tiles_after_find(host, team);
+        // Whoever already watches the finished card gets it again, unhidden.
+        for team in teams {
+            self.send_tiles_after_find(host, team);
+        }
+        for player in host.players() {
+            if self.teams.team_of(player.uuid).is_some_and(|own| teams.iter().any(|team| team == own)) {
+                self.send_card_views(host, player.uuid);
             }
         }
     }
@@ -1191,7 +1206,7 @@ impl Session {
         let newly_finished = self.reached.get(reached_before..).unwrap_or_default().to_vec();
         self.reveal_finished(host, &newly_finished);
         for team in &changed {
-            self.send_new_card(host, team);
+            self.send_new_card(host, team, false);
         }
         for line in &notices {
             host.broadcast(line);
@@ -1337,13 +1352,14 @@ impl Session {
     }
 
     /// A team's new card: each of its members gets the card reset and the tiles of the card the team now plays.
-    fn send_new_card(&self, host: &mut dyn ServerHost, team: &str) {
-        for player in host.players() {
-            if self.teams.team_of(player.uuid) != Some(team) {
+    fn send_new_card(&self, host: &mut dyn ServerHost, team: &str, notify: bool) {
+        let online = host.players();
+        for player in &online {
+            if !self.viewed_teams(&online, player.uuid).iter().any(|&key| key == team) {
                 continue;
             }
             send(host, player.uuid, wire::card_reset());
-            if let Some(tiles) = self.tiles_for(&*host, team, false) {
+            if let Some(tiles) = self.tiles_for(&*host, team, notify) {
                 send(host, player.uuid, tiles);
             }
         }
@@ -1405,6 +1421,8 @@ impl Session {
                         host.command(&format!("gamemode spectator {}", found.name));
                     }
                 }
+                // A client that registers again has no cards yet.
+                self.lobby_cards.remove(&player);
                 if !self.settings.contains_key(&player) {
                     self.settings.insert(player, PlayerSettings::default());
                     host.write_file(SETTINGS_FILE, &store::settings_to_json(&self.settings));
@@ -1546,6 +1564,7 @@ impl Session {
             if !self.starting() {
                 self.tick_lobby(host);
             }
+            self.tick_lobby_cards(host);
             self.tick_maps(host);
             return;
         }
@@ -1554,15 +1573,95 @@ impl Session {
         if self.game.status() == GameStatus::Playing && self.ticks % OBJECTIVE_POLL_TICKS == 0 {
             self.poll_objectives(host);
         }
-        if self.game.status() == GameStatus::Playing && self.ticks % 10 == 0 {
-            // `GameStatusController`: the card screen's clock follows this.
+        // The original sends the status on every update of a game in play; the times show whole seconds, so once a second.
+        if self.game.status() == GameStatus::Playing && self.game.elapsed_ms() > 0 && self.game.elapsed_ms() % 1000 == 0 {
             send_all(host, self.game_status());
+        }
+        if self.game.status() == GameStatus::Playing && self.ticks % 10 == 0 {
             self.send_boss_bars(host);
         }
         if self.game.status() == GameStatus::Playing && self.ticks % SAVE_INTERVAL_TICKS == 0 {
             self.save_playing(host);
         }
+        if self.game.status() != GameStatus::Pregame && self.flashes.ended_at(self.ticks, FLASH_TICKS) {
+            // The flash is over: the tiles go out again without it (`updateCard` sees them change).
+            self.send_tiles_after_find(host, "");
+        }
+        if self.game.status() == GameStatus::Starting {
+            self.tick_lobby_cards(host);
+        }
         self.tick_maps(host);
+    }
+
+    /// The card HUD before play (`BingoMapController` and `CardViewService.sendUpdatePackets`): a team player sees their
+    /// team's card, a player on no team the preview card, both as the round will start them; with the preview card
+    /// option off, nobody sees a card. Checked every 10 ticks and sent only when it changes (after a reset this also
+    /// clears the last game's cards).
+    fn tick_lobby_cards(&mut self, host: &mut dyn ServerHost) {
+        if self.ticks % 10 != 0 {
+            return;
+        }
+        let online = host.players();
+        let viewers: Vec<u128> = online.iter().map(|player| player.uuid).filter(|&uuid| self.has_card_hud(uuid)).collect();
+        if viewers.is_empty() {
+            return;
+        }
+        let card = self.rules.preview_card.then(|| new_card(self.seed, &self.card_pool(), self.rules.tier_counts));
+        for uuid in viewers {
+            let packets = self.lobby_card_packets(&*host, &online, uuid, card.as_ref());
+            let bytes: Vec<u8> = packets.iter().flat_map(|(_, payload)| payload.iter().copied()).collect();
+            if self.lobby_cards.get(&uuid) == Some(&bytes) {
+                continue;
+            }
+            self.lobby_cards.insert(uuid, bytes);
+            for packet in packets {
+                send(host, uuid, packet);
+            }
+        }
+    }
+
+    /// The `display_cards` and tiles of the one card a player sees before play (`card` is `None` with no preview card).
+    fn lobby_card_packets(
+        &self,
+        host: &dyn ServerHost,
+        online: &[Player],
+        player: u128,
+        card: Option<&Card>,
+    ) -> Vec<(&'static str, Vec<u8>)> {
+        let Some(card) = card else { return vec![display_packet(Vec::new())] };
+        let team = self.teams.team_of(player);
+        let preset = team.and_then(teams::preset);
+        let key = team.map(str::to_string);
+        let display = CardDisplay {
+            team_color: preset.map(|preset| preset.color.to_string()),
+            team_name: Some(preset.map_or_else(preview_title, |preset| card_title(preset.name))),
+            players: online
+                .iter()
+                .filter(|candidate| team.is_some() && self.teams.team_of(candidate.uuid) == team)
+                .map(|candidate| PlayerProfile { uuid: candidate.uuid, name: candidate.name.clone() })
+                .collect(),
+        };
+        let mut packets = vec![display_packet(vec![(key.clone(), display)])];
+        // Nobody has seen anything yet: with hidden items every square is hidden.
+        let views = hidden_consume::tile_views(card, self.rules.hidden_consume, false, None, false);
+        let item_id = |item: &str| host.item_numeric_id(item);
+        let viewer = team.unwrap_or_default();
+        let tiles = match objectives::card_squares(card) {
+            Some(squares) => objectives::card_from_objectives(viewer, &squares, &[], &item_id, &objectives::Tags::new(), false).ok(),
+            None => Some(wire::card_tiles_seen(viewer, card, &[], &views, &item_id, false)),
+        };
+        if let Some((path, payload)) = tiles {
+            if let Ok(mut packet) = decode(&payload, CardTilesPacket::read) {
+                packet.team_key = key;
+                for (square, tile) in &mut packet.tiles {
+                    if let Some(view) = views.get(*square as usize).filter(|view| view.hidden) {
+                        *tile = hidden_tile(view.tier);
+                    }
+                }
+                packets.push((path, encode(|w| packet.write(w).expect("update_card_tiles: a tile fails to write"))));
+            }
+        }
+        packets
     }
 
     /// The night vision effect (`NightVisionController`), checked on every tick for each online player. A player who should
@@ -1642,6 +1741,8 @@ impl Session {
         self.card_of(key)?;
         let views = self.views_for(Some(key));
         let none: &[usize] = &[];
+        // No other team's stripes after the game (`teamKeys` is empty in POSTGAME).
+        let postgame = self.game.status() == GameStatus::Postgame;
         let own: &[usize] = self.progress.get(key).map_or(none, |progress| progress.found.as_slice());
         let others = self.found_on(self.card_index_of(key));
         let squares: Vec<SquareState> = (0..CARD_SQUARES)
@@ -1657,6 +1758,10 @@ impl Session {
             .collect();
         let mut view = map_items::card_view(Some(color), &views, &squares, self.rules.mode.lockout());
         self.dress_map(self.card_of(key)?, &mut view);
+        if postgame {
+            // The locks stay; the stripes are `teamKeys`.
+            view.tiles.iter_mut().for_each(|tile| tile.achieved_by.clear());
+        }
         Some(view)
     }
 
@@ -2279,52 +2384,59 @@ impl Session {
         self.save_playing(host);
     }
 
-    /// What a player gets to see the game: every team with online members, the tiles of their own team (none for a
-    /// spectator), the open card and the score of every team.
+    /// What a player gets to see the game: the cards they may view with their tiles, and the score of every team.
     fn send_round(&self, host: &mut dyn ServerHost, player: u128) {
         let own = self.teams.team_of(player);
-        self.send_card_display(host, player, own);
-
-        match own {
-            Some(team) => {
-                if let Some(tiles) = self.tiles_for(&*host, team, false) {
-                    send(host, player, tiles);
-                }
-            }
-            None => self.send_every_card(host, player),
-        }
-        send(host, player, wire::open_card(own));
+        self.send_card_views(host, player);
         for key in self.teams.teams() {
             send(host, player, wire::score_update(own == Some(key), key, self.score(key)));
         }
     }
 
-    /// The card headers of every team with online members: only `own`'s card for a player of that team, every card for
-    /// `None`.
-    fn send_card_display(&self, host: &mut dyn ServerHost, player: u128, own: Option<&str>) {
-        let players = host.players();
-        let view: Vec<(&str, &str, &str, Vec<Player>)> = self
-            .teams
+    /// The teams with online members whose cards a player views (`CardViewService.isViewingCard`): their own team's while
+    /// it plays; every card for a spectator, for a team that has finished, and for everyone after the game.
+    fn viewed_teams(&self, online: &[Player], player: u128) -> Vec<&'static str> {
+        let own = self.teams.team_of(player);
+        let own_only = own.filter(|team| {
+            self.game.status() != GameStatus::Postgame && !self.reached.iter().any(|key| key == team)
+        });
+        self.teams
             .teams()
             .into_iter()
-            .filter_map(|key| {
-                let preset = teams::preset(key)?;
-                let members: Vec<Player> = players
-                    .iter()
-                    .filter(|candidate| self.teams.team_of(candidate.uuid) == Some(key))
-                    .cloned()
-                    .collect();
-                // A player with a team sees only their own card; a spectator sees every card.
-                (!members.is_empty() && own.map_or(true, |own| own == key)).then_some((key, preset.color, preset.name, members))
-            })
-            .collect();
-        send(host, player, wire::display_cards_all(&view));
+            .filter(|&key| online.iter().any(|candidate| self.teams.team_of(candidate.uuid) == Some(key)))
+            .filter(|&key| own_only.map_or(true, |own| own == key))
+            .collect()
     }
 
-    /// After the game one player views every team's card, with every square shown.
-    fn send_postgame_cards(&self, host: &mut dyn ServerHost, player: u128) {
-        self.send_card_display(host, player, None);
-        self.send_every_card(host, player);
+    /// `CardViewService.sendUpdatePackets`: the titles of the cards a player views, then the tiles of each.
+    fn send_card_views(&self, host: &mut dyn ServerHost, player: u128) {
+        let online = host.players();
+        let viewed = self.viewed_teams(&online, player);
+        let several = viewed.len() > 1;
+        let display = viewed
+            .iter()
+            .filter_map(|&key| {
+                let preset = teams::preset(key)?;
+                let members: Vec<PlayerProfile> = online
+                    .iter()
+                    .filter(|candidate| self.teams.team_of(candidate.uuid) == Some(key))
+                    .map(|candidate| PlayerProfile { uuid: candidate.uuid, name: candidate.name.clone() })
+                    .collect();
+                // With several cards shown, a one-player team's card is titled with the player's name.
+                let name = match members.as_slice() {
+                    [only] if several => Text::plain(&only.name),
+                    _ => card_title(preset.name),
+                };
+                let color = Some(preset.color.to_string());
+                Some((Some(key.to_string()), CardDisplay { team_color: color, team_name: Some(name), players: members }))
+            })
+            .collect();
+        send(host, player, display_packet(display));
+        for key in viewed {
+            if let Some(tiles) = self.tiles_for(&*host, key, false) {
+                send(host, player, tiles);
+            }
+        }
     }
 
     /// The end screen's vote options to everyone online (Postgame): the primary button's text and the More list.
@@ -2473,9 +2585,9 @@ impl Session {
             self.send_game_over(host, player.uuid, false);
         }
         self.send_vote_updates(host);
-        // After the game everyone views every card, with nothing hidden.
+        // Postgame: everyone views every team's card, with nothing hidden and no outlines of other teams.
         for player in host.players() {
-            self.send_postgame_cards(host, player.uuid);
+            self.send_card_views(host, player.uuid);
         }
         self.send_end_summary(host);
     }
@@ -2694,7 +2806,8 @@ impl Session {
             squares.retain(|square| !replaced.contains(square));
         }
         for key in &teams {
-            self.send_new_card(host, key);
+            // The replaced squares are flagged, so the client blinks them in (`shouldNotify` in play).
+            self.send_new_card(host, key, true);
             self.send_score_to_all(host, key);
         }
     }
@@ -2710,14 +2823,52 @@ impl Session {
             .collect()
     }
 
-    /// The tiles of a viewer's team. `None` before play, when there is no card.
+    /// The tiles of a team's card, as the original's `CardViewService.getTileState` makes them. `None` before play,
+    /// when there is no card.
     fn tiles_for(&self, host: &dyn ServerHost, viewer: &str, should_notify: bool) -> Option<(&'static str, Vec<u8>)> {
+        let (path, payload) = self.plain_tiles(host, viewer, should_notify)?;
+        let mut packet = decode(&payload, CardTilesPacket::read).ok()?;
+        self.dress_tiles(&mut packet.tiles, viewer);
+        Some((path, encode(|w| packet.write(w).expect("update_card_tiles: a tile fails to write"))))
+    }
+
+    /// The state of each square of a team's card: hidden, locked (lockout: another team has it), flashing (scored in the
+    /// last 4 seconds) and the other teams that have it (their outlines; none in postgame). A hidden square keeps its lock
+    /// and outlines, as in the original. Free space is never locked or outlined.
+    fn dress_tiles(&self, tiles: &mut [(i32, CardTile)], viewer: &str) {
+        let index = self.card_index_of(viewer);
+        let Some(card) = self.cards.get(index) else { return };
+        let views = self.views_for(Some(viewer));
+        let found_on = self.found_on(index);
+        let own = self.progress.get(viewer);
+        let postgame = self.game.status() == GameStatus::Postgame;
+        for (square, tile) in tiles {
+            let square = *square as usize;
+            if views.get(square).is_some_and(|view| view.hidden) {
+                *tile = hidden_tile(views[square].tier);
+            }
+            let free = card.squares.get(square).is_some_and(|objective| objective.item == FREE_SPACE);
+            let achieved = own.is_some_and(|progress| progress.found.contains(&square));
+            let others: Vec<String> = found_on
+                .iter()
+                .filter(|(team, found)| !free && *team != viewer && found.contains(&square))
+                .map(|(team, _)| team.to_string())
+                .collect();
+            tile.is_locked = self.rules.mode.lockout() && !achieved && !others.is_empty();
+            tile.is_flashing = achieved
+                && !free
+                && self.flashes.flash_since(viewer, square).is_some_and(|since| self.ticks.saturating_sub(since) < FLASH_TICKS);
+            tile.team_keys = if postgame || !SHOW_COMPLETED_ITEMS { Vec::new() } else { others };
+        }
+    }
+
+    fn plain_tiles(&self, host: &dyn ServerHost, viewer: &str, should_notify: bool) -> Option<(&'static str, Vec<u8>)> {
         let index = self.card_index_of(viewer);
         let card = self.cards.get(index)?;
         let found = self.found_on(index);
         let item_id = |item: &str| host.item_numeric_id(item);
         let views = self.views_for(Some(viewer));
-        let mut packet = wire::card_tiles_seen_packet(viewer, card, &found, &views, &item_id, should_notify, self.rules.mode.lockout());
+        let mut packet = wire::card_tiles_seen_packet(viewer, card, &found, &views, &item_id, should_notify);
         if let Some(squares) = self.card_objectives(index) {
             // A square that is not a plain item takes its own picture, name and lore; the hidden state and the other
             // teams stay as every card has them.
@@ -2894,6 +3045,7 @@ impl Session {
         let who = finder.unwrap_or(members[0]);
         self.captures.gained(team, who, &claimed);
         self.captures.lost(team, &removed);
+        self.flashes.note_scored(team, &claimed, self.ticks);
         let name = player_name(&*host, who);
         self.flashes.note_scored(team, &claimed, self.ticks);
         for square in &claimed {
@@ -2992,29 +3144,15 @@ impl Session {
         }
     }
 
-    /// After a find: each player on a team gets the tiles of their team. Only the members of the finding team are told.
+    /// After a find: each player gets the tiles of the cards they view. Only the finding team's card is flagged to
+    /// notify.
     fn send_tiles_after_find(&self, host: &mut dyn ServerHost, finder: &str) {
-        for player in host.players() {
-            let Some(team) = self.teams.team_of(player.uuid) else {
-                for key in self.teams.teams() {
-                    if let Some(tiles) = self.tiles_for(&*host, key, key == finder) {
-                        send(host, player.uuid, tiles);
-                    }
+        let online = host.players();
+        for player in &online {
+            for team in self.viewed_teams(&online, player.uuid) {
+                if let Some(tiles) = self.tiles_for(&*host, team, team == finder) {
+                    send(host, player.uuid, tiles);
                 }
-                continue;
-            };
-            if let Some(tiles) = self.tiles_for(&*host, team, team == finder) {
-                send(host, player.uuid, tiles);
-            }
-        }
-    }
-
-    /// Every team's card to one player, each as its own team sees it: what a player on no team watches during play, and
-    /// everyone after the game (`CardViewService.isViewingSpectatorCards`).
-    fn send_every_card(&self, host: &mut dyn ServerHost, player: u128) {
-        for key in self.teams.teams() {
-            if let Some(tiles) = self.tiles_for(&*host, key, false) {
-                send(host, player, tiles);
             }
         }
     }
@@ -3062,20 +3200,25 @@ impl Session {
             .collect()
     }
 
-    /// The boss bar of each team member online, with the time left, every 10 ticks while the game has a time limit.
+    /// The boss bar of each team member online, every 10 ticks of play (`BossBarController`): the time left (or that
+    /// there is no limit) and the goal. The bar empties as a time limit runs, and stays empty without one.
     fn send_boss_bars(&mut self, host: &mut dyn ServerHost) {
-        let Some(remaining) = self.game.remaining_ms() else {
-            // The limit was turned off during play: no bar is left showing the old time.
-            self.hide_boss_bars(host);
-            return;
+        let (progress, time) = match self.game.remaining_ms() {
+            Some(remaining) => {
+                let total = remaining + self.game.elapsed_ms();
+                if total <= 0 {
+                    return;
+                }
+                let time = match remaining {
+                    0 => "(Game Over)".to_string(),
+                    left => texts::duration_text(left),
+                };
+                ((remaining as f32 / total as f32).clamp(0.0, 1.0), time)
+            }
+            None => (0.0, "(No Time Limit)".to_string()),
         };
-        let total = remaining + self.game.elapsed_ms();
-        if total <= 0 {
-            return;
-        }
-        let progress = (remaining as f32 / total as f32).clamp(0.0, 1.0);
-        let seconds = remaining / 1000;
-        let title = format!("{:02}:{:02} left", seconds / 60, seconds % 60);
+        let goal = super::sidebar::english(&[super::sidebar::goal_part(&self.sidebar_facts(&host.players()))]);
+        let title = texts::bossbar_title(&time, &goal).render();
         let online: Vec<u128> = host.players().iter().map(|player| player.uuid).collect();
         for key in self.teams.teams() {
             let id = format!("bingo:{key}");
@@ -4200,4 +4343,37 @@ fn square_label(objective: &objectives::Objective, key: &str, host: &dyn ServerH
             None => (objectives::describe(objective), None),
         },
     }
+}
+
+/// `bingo.card.team_card_title` ("%s Team") with the team's translated name.
+fn card_title(team: &str) -> Text {
+    let name = Nbt::compound(vec![
+        ("translate", Nbt::string(&format!("bingo.team.{}", team.to_lowercase()))),
+        ("fallback", Nbt::string(team)),
+    ]);
+    Text(Nbt::compound(vec![
+        ("translate", Nbt::string("bingo.card.team_card_title")),
+        ("fallback", Nbt::string("%s Team")),
+        ("with", Nbt::list(vec![name])),
+    ]))
+}
+
+/// The `display_cards` packet of these cards.
+fn display_packet(display: Vec<(Option<String>, CardDisplay)>) -> (&'static str, Vec<u8>) {
+    let packet = CardDisplayPacket { display };
+    ("display_cards", encode(|w| packet.write(w).expect("display_cards: a text component fails to write")))
+}
+
+/// A hidden square (`CardTile` with `isHidden`): no id, picture, action, name or lore; its tier only when the view
+/// gives one.
+fn hidden_tile(tier: Option<TierLabel>) -> CardTile {
+    CardTile { is_hidden: true, item_tier: tier, ..crate::state::empty_tile() }
+}
+
+/// `bingo.card.preview_card`.
+fn preview_title() -> Text {
+    Text(Nbt::compound(vec![
+        ("translate", Nbt::string("bingo.card.preview_card")),
+        ("fallback", Nbt::string("Preview Card")),
+    ]))
 }

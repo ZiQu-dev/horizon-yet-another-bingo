@@ -197,7 +197,8 @@ fn a_find_reveals_its_square_to_the_finding_team_and_not_to_the_other() {
     let bob = last_tiles(&host, BOB);
     let hidden = tile(&bob, 0);
     assert!(hidden.is_hidden && hidden.id.is_none());
-    assert!(hidden.team_keys.is_empty(), "the other team's find is not shown on a hidden square");
+    // `getTileState` does not tie `teamKeys` to `isHidden`: the outline of the other team shows on a hidden square.
+    assert_eq!(hidden.team_keys, ["bingo_red"]);
 }
 
 #[test]
