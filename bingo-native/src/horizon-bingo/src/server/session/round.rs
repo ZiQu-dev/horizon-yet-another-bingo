@@ -160,24 +160,22 @@ impl Session {
         }
     }
 
-    /// `join <team>` while the game runs, for a spectator (or a player with no team) onto a team that plays. As in
-    /// `JoinCommand`, only an operator may (`COMMAND_JOIN_PLAYER`).
+    /// `join <team>` while the game runs, onto a team that plays this round: the player starts afresh on it
+    /// (`updateGameMode(forceReset)`). The callers check for the operator (`JoinCommand`, `COMMAND_JOIN_PLAYER`).
+    // PORT-GAP: the original can also open a new team mid-game, with its own spawn and card.
     pub(super) fn join_midgame(&mut self, host: &mut dyn ServerHost, player: u128, team: &str) -> String {
-        if !host.is_operator(player) {
-            return self.say(texts::join_game_started());
-        }
-        if self.teams.team_of(player).is_some() {
-            return "Teams can be changed only before the game starts.".to_string();
-        }
         let key = format!("bingo_{}", team.to_lowercase().trim_start_matches("bingo_"));
         if !self.progress.contains_key(&key) {
             return format!("{} is not playing in this game.", team_name(&key));
+        }
+        if self.teams.team_of(player) == teams::preset(&key).map(|preset| preset.key) {
+            return self.say(texts::already_on_team(team_name(&key)));
         }
         if let Err(error) = self.teams.join(player, &key) {
             return error;
         }
         let name = player_name(&*host, player);
-        host.command(&format!("team join {key} {name}"));
+        self.sync_team(host, player);
         self.missed_start.remove(&player);
         self.enter_round(host, player, &name, &key);
         self.send_round(host, player);

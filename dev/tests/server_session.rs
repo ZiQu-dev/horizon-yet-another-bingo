@@ -274,7 +274,10 @@ fn full_game_from_start_to_game_over() {
     // The original waits 100 ticks before its first number, so the start sends no countdown packet; the players are
     // held for the delay and the countdown (5 s + 3 s, and a second over) from the start.
     assert_eq!(count(&start, ALICE, "countdown"), 0);
-    assert_eq!(start.len(), 2);
+    // Each player's lobby ready line is also taken down (`ReadyController.onStateChange`), at the press and at the
+    // state change.
+    assert_eq!(count(&start, ALICE, "ready_timer_update_v2"), 2);
+    assert_eq!(start.len(), 6);
     assert!(run(&mut session, &mut host, None, "status").contains("Starting"));
 
     // Ticks 1 to 160: the countdown shows 3 at tick 101, 2 at tick 121 and 1 at tick 141; the game is still Starting.
@@ -300,7 +303,8 @@ fn full_game_from_start_to_game_over() {
         assert_eq!(count(&begin, who, "open_card"), 0, "the original opens no screen at the start");
         assert_eq!(count(&begin, who, "score_update"), 1);
     }
-    assert_eq!(begin.len(), 10, "5 packets for each of 2 players");
+    // The sixth is the ready line's dismissal as play begins (`ReadyController.onStateChange`).
+    assert_eq!(begin.len(), 12, "6 packets for each of 2 players");
 
     let display = decode(&only(&begin, ALICE, "display_cards"), CardDisplayPacket::read).unwrap();
     assert_eq!(display.display.len(), 1);
@@ -377,7 +381,7 @@ fn full_game_from_start_to_game_over() {
 }
 
 #[test]
-fn both_ready_players_start_the_game_on_the_second_tick() {
+fn both_ready_players_start_the_game_on_the_next_tick() {
     let mut host = FakeHost::default();
     let mut session = Session::new(options(7, 0, None));
     lobby(&mut host, &mut session, &[(ALICE, "Alice"), (BOB, "Bob")], &[(ALICE, "red"), (BOB, "red")]);
@@ -386,9 +390,7 @@ fn both_ready_players_start_the_game_on_the_second_tick() {
     session.on_packet(&mut host, BOB, "set_ready_v2", &READY_V2);
     assert!(run(&mut session, &mut host, None, "status").contains("Pregame"), "nothing starts before a tick");
 
-    // The first tick starts the timer, which is empty at once, so the second tick starts the game.
-    session.tick(&mut host);
-    assert!(run(&mut session, &mut host, None, "status").contains("Pregame"));
+    // The first press started the timer, which both presses emptied, so the next tick starts the game.
     session.tick(&mut host);
     assert!(run(&mut session, &mut host, None, "status").contains("Playing"));
 }
@@ -807,19 +809,19 @@ fn a_player_leaving_cancels_the_countdown_and_the_ready_flags_and_the_return_res
     assert!(!screen.is_ready, "the reset cleared Alice's ready flag");
     assert_eq!(screen.total_players, 1);
 
-    // Bob returns on his team, and Alice readies again. Tick 61 starts the countdown from zero (share 1 of 2: 5000 ms,
-    // which is 100 ticks), so it ends on tick 161, not before.
+    // Bob returns on his team, and Alice readies again. The press starts the countdown from zero (share 1 of 2:
+    // 5000 ms, which is 100 ticks), so it ends on tick 160, not before.
     host.online = vec![player(ALICE, "Alice"), player(BOB, "Bob")];
     session.on_join(&mut host, &player(BOB, "Bob"));
     assert!(run(&mut session, &mut host, Some(BOB), "join red").starts_with("Moved player"));
     session.on_packet(&mut host, ALICE, "set_ready", &READY_V1);
     host.take();
-    for _ in 61..=160 {
+    for _ in 61..=159 {
         session.tick(&mut host);
     }
-    assert!(run(&mut session, &mut host, None, "status").contains("Pregame"), "tick 160 is 50 ms short");
+    assert!(run(&mut session, &mut host, None, "status").contains("Pregame"), "tick 159 is 50 ms short");
     session.tick(&mut host);
-    assert!(run(&mut session, &mut host, None, "status").contains("Playing"), "tick 161 ends the countdown");
+    assert!(run(&mut session, &mut host, None, "status").contains("Playing"), "tick 160 ends the countdown");
 }
 
 #[test]

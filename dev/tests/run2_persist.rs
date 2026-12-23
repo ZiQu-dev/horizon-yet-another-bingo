@@ -448,7 +448,8 @@ fn a_player_alone_starts_although_a_player_who_left_still_has_a_team() {
 #[test]
 fn the_vote_ends_when_the_only_player_who_had_not_voted_leaves() {
     let (mut session, mut host) = won_game();
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote lobby"), "Vote recorded (1 of 2 votes).");
+    // `ReadyService.setReady`: a vote is answered with the player ready.
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote lobby"), "Alice is ready!");
     leave(&mut session, &mut host, BOB);
     assert!(session.is_pregame());
 }

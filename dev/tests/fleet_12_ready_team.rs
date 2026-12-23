@@ -58,17 +58,14 @@ fn join(session: &mut Session, host: &mut FakeHost, uuid: u128, name: &str, team
 }
 
 #[test]
-fn a_spectator_is_told_to_join_spectators_to_ready_up_and_the_join_makes_them_one() {
+fn a_spectator_may_ready_up_as_the_originals_can_use_ready_allows() {
     let mut host = FakeHost::default();
     let mut session = Session::new(options());
     join(&mut session, &mut host, ALICE, "Alice", "red");
     join(&mut session, &mut host, BOB, "Bob", "red");
 
     assert_eq!(session.command(&mut host, Some(ALICE), "join spectators"), "You are now a spectator.");
-    assert_eq!(
-        session.command(&mut host, Some(ALICE), "ready"),
-        "You cannot ready up without joining a team! (use '/join spectators' if you want to spectate)"
-    );
+    assert_eq!(session.command(&mut host, Some(ALICE), "ready"), "Alice is ready!");
 }
 
 #[test]

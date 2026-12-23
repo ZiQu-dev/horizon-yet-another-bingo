@@ -155,6 +155,26 @@ pub fn team_does_not_exist(team: &str) -> Line {
     Line::new("bingo.command.join.does_not_exist", "Team '%s' does not exist!", &[team])
 }
 
+/// `Moved player %s to spectators!`, for the operator who moved another player (`CommandJoinSpectators`).
+pub fn joined_spectators(player: &str) -> Line {
+    Line::new("bingo.command.join.spectators", "Moved player %s to spectators!", &[player])
+}
+
+/// `The player is already on team %s!` (`CommandJoinAlreadyOnTeam`).
+pub fn already_on_team(team: &str) -> Line {
+    Line::new("bingo.command.join.already_on_team", "The player is already on team %s!", &[team])
+}
+
+/// `You have been moved to %s`, to a player whose team changed (`LobbyTeamChanged`).
+pub fn team_changed(team: &str) -> Line {
+    Line::new("bingo.lobby.team_changed", "\u{27be} You have been moved to %s", &[team])
+}
+
+/// `LobbyTeamSpectators`.
+pub fn moved_to_spectators() -> Line {
+    Line::new("bingo.lobby.team_spectators", "\u{27be} You have been moved to spectators", &[])
+}
+
 /// `Moved player %s onto team %s!`, for a player who joined a team (`CommandJoinSuccess`).
 pub fn joined_team(player: &str, team: &str) -> Line {
     Line::new("bingo.command.join.success", "Moved player %s onto team %s!", &[player, team])
@@ -256,6 +276,17 @@ pub fn ready_up_command(command: &str) -> Line {
 /// `Starting in %s`: the countdown while the timer runs, with the time as `clock_text` writes it.
 pub fn starting_in(clock: &str) -> Line {
     Line::new("bingo.lobby.vote.starting_time_remaining", "Starting in %s", &[clock])
+}
+
+/// The postgame countdown's line for the vote that is pending (`VoteType.timeRemainingKey`).
+pub fn vote_time_remaining(choice: super::commands::VoteChoice, clock: &str) -> Line {
+    use super::commands::VoteChoice;
+    let (key, english) = match choice {
+        VoteChoice::NextRound => ("bingo.lobby.vote.next_round_time_remaining", "Next round in %s"),
+        VoteChoice::KeepPlaying => ("bingo.lobby.vote.resuming_time_remaining", "Resuming game in %s"),
+        VoteChoice::ReturnToLobby => ("bingo.lobby.vote.leaving_time_remaining", "Leaving in %s"),
+    };
+    Line::new(key, english, &[clock])
 }
 
 /// `Waiting to start...`: the countdown line while the timer does not run.

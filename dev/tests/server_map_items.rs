@@ -441,10 +441,11 @@ fn a_map_id_is_kept_across_rounds_and_saved_so_a_restarted_server_reuses_it() {
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "reset"), "Resetting the game...");
     steps(&mut session, &mut host, 2);
     host.take_gives();
-    assert_eq!(host.made, vec![RED, BLUE], "no map is made for the second round");
+    // Back in the lobby nobody has a team, so both get the preview card: one new map, and no new team map.
+    assert_eq!(host.made, vec![RED, BLUE, 3]);
 
     let saved: Value = serde_json::from_str(&host.files[MAP_IDS_FILE]).expect("map-ids.json is JSON");
-    assert_eq!(saved, json!({"bingo_red": RED, "bingo_blue": BLUE}));
+    assert_eq!(saved, json!({"bingo_red": RED, "bingo_blue": BLUE, "preview": 3}));
 
     // A new server on the same files: the teams' maps are painted again under their saved ids, nothing is made.
     let mut restarted = FakeHost {

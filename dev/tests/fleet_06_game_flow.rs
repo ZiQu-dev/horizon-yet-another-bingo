@@ -71,7 +71,7 @@ fn ended_two_player_game() -> (Session, FakeHost) {
 fn both_players_voting_next_round_starts_the_next_round() {
     let (mut session, mut host) = ended_two_player_game();
 
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote next"), "Vote recorded (1 of 2 votes).");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote next"), "Alice is ready!");
     assert!(session.is_postgame(), "Bob has not voted yet");
     assert_eq!(
         run(&mut session, &mut host, Some(BOB), "vote next"),

@@ -42,7 +42,7 @@ static CLIENT_PROCESS: AtomicBool = AtomicBool::new(false);
 const SHORTCUTS: [&str; 3] = ["join", "ready", "spectator"];
 /// The usages the mod registers, each with a line that parses to what it runs. The operator level comes from
 /// `commands::requires_op`, so the rule lives in one place.
-const USAGES: [(&str, &str); 65] = [
+const USAGES: [(&str, &str); 74] = [
     ("bingo unlockrecipes <state:word>", "unlockrecipes on"),
     ("bingo status", "status"),
     ("bingo book", "book"),
@@ -51,6 +51,9 @@ const USAGES: [(&str, &str); 65] = [
     ("bingo spectator", "spectator"),
     ("bingo ready", "ready"),
     ("bingo ready cancel", "ready cancel"),
+    ("bingo ready next_round", "ready next_round"),
+    ("bingo ready keep_playing", "ready keep_playing"),
+    ("bingo ready lobby", "ready lobby"),
     ("bingo start", "start"),
     ("bingo start ignore_warnings", "start ignore_warnings"),
     ("bingo start allow_spectators", "start allow_spectators"),
@@ -124,7 +127,13 @@ const USAGES: [(&str, &str); 65] = [
         "prefs bossbar on",
     ),
     ("join <team:word>", "join Red"),
+    ("join <team:word> <player:word>", "join Red Alice"),
+    ("bingo join <team:word> <player:word>", "join Red Alice"),
     ("ready", "ready"),
+    ("ready cancel", "ready cancel"),
+    ("ready next_round", "ready next_round"),
+    ("ready keep_playing", "ready keep_playing"),
+    ("ready lobby", "ready lobby"),
     ("spectator", "spectator"),
 ];
 /// The chest in `player_inventory_slots`' numbers.
@@ -1435,8 +1444,9 @@ pub fn register_commands(commands: &mut Vec<mod_api::Command>) {
             continue;
         };
         // In single player the game's own level check would hide the command from the host (see `is_op`), so there the
-        // check is only `perform_command`'s.
-        if requires_op(&command) && !CLIENT_PROCESS.load(Ordering::Relaxed) {
+        // check is only `perform_command`'s. Horizon takes a command's level from its first word, so a shortcut is open
+        // to all too: `ready cancel` must not close `ready` to the other players.
+        if requires_op(&command) && !CLIENT_PROCESS.load(Ordering::Relaxed) && usage.starts_with(COMMAND) {
             commands.push(mod_api::Command::op(usage, OP_LEVEL));
         } else {
             commands.push(mod_api::Command::new(usage));

@@ -87,7 +87,7 @@ fn a_chat_vote_is_the_same_vote_as_the_command() {
 
     // Alice's chat line, as the server runs it after the tick: she votes for the lobby, Bob has not voted yet.
     let chat = chat_shortcut("  VOTE Lobby ").expect("a chat vote");
-    assert_eq!(session.run(&mut host, Some(ALICE), chat), "Vote recorded (1 of 2 votes).");
+    assert_eq!(session.run(&mut host, Some(ALICE), chat), "Alice is ready!");
     assert!(status(&mut session, &mut host).contains("Postgame"), "Bob has not voted yet");
 
     let chat = chat_shortcut("vote lobby").expect("a chat vote");
@@ -103,7 +103,7 @@ fn a_chat_vote_keep_plays_the_game_on_when_both_keep() {
     run(&mut session, &mut host, Some(ALICE), "start");
     run(&mut session, &mut host, None, "end");
 
-    assert_eq!(session.run(&mut host, Some(ALICE), chat_shortcut("vote keep").unwrap()), "Vote recorded (1 of 2 votes).");
+    assert_eq!(session.run(&mut host, Some(ALICE), chat_shortcut("vote keep").unwrap()), "Alice is ready!");
     assert_eq!(session.run(&mut host, Some(BOB), chat_shortcut("vote keep").unwrap()), "The game continues.");
     assert!(status(&mut session, &mut host).contains("Playing"));
 }

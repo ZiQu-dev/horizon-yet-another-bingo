@@ -471,7 +471,7 @@ fn with_two_players_the_vote_waits_for_the_second_one() {
     run(&mut session, &mut host, None, "end");
     host.take();
 
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote next"), "Vote recorded (1 of 2 votes).");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote next"), "Alice is ready!");
     assert!(status(&mut session, &mut host).contains("Postgame"), "Bob has not voted yet");
     host.take();
 
@@ -485,6 +485,7 @@ fn a_tie_goes_to_the_option_voted_for_first() {
     // The original's `leadingVote` takes the first of the largest, in the order the options were first voted for.
     let next = "The vote is over: starting the next round.";
     let keep = "The game continues.";
+    // With a split, the option voted for first is the one carried out; both outcomes leave the game Playing.
     for (alice_vote, bob_vote, expect) in
         [("vote keep", "vote next", keep), ("vote next", "vote keep", next), ("vote keep", "vote keep", keep)]
     {
@@ -496,7 +497,16 @@ fn a_tie_goes_to_the_option_voted_for_first() {
         host.take();
 
         run(&mut session, &mut host, Some(ALICE), alice_vote);
-        assert_eq!(run(&mut session, &mut host, Some(BOB), bob_vote), expect, "{alice_vote} then {bob_vote}");
+        let answer = run(&mut session, &mut host, Some(BOB), bob_vote);
+        if alice_vote == bob_vote {
+            assert_eq!(answer, expect, "{alice_vote} then {bob_vote}");
+        } else {
+            // A split vote waits for the countdown: half ready leaves 300 s.
+            assert!(status(&mut session, &mut host).contains("Postgame"));
+            for _ in 0..6000 {
+                session.tick(&mut host);
+            }
+        }
         assert!(status(&mut session, &mut host).contains("Playing"), "{alice_vote} then {bob_vote}");
     }
 }
@@ -547,10 +557,11 @@ fn a_player_who_joins_a_running_game_watches_until_they_join_a_playing_team() {
     assert!(host.take_commands().contains(&"gamemode spectator Carol".to_string()));
 
     // A team that does not play in this game is refused.
-    assert!(run(&mut session, &mut host, Some(CAROL), "join green").contains("is not playing"));
+    assert!(run(&mut session, &mut host, None, "join green Carol").contains("is not playing"));
     assert!(host.take_commands().is_empty());
 
-    assert_eq!(run(&mut session, &mut host, Some(CAROL), "join red"), "Moved player Carol onto team Red!");
+    // Only an operator joins a team once the game runs (`JoinCommand`), here the console.
+    assert_eq!(run(&mut session, &mut host, None, "join red Carol"), "Moved player Carol onto team Red!");
     // She starts clean and equipped (the reset itself is pinned in run2_runtime.rs).
     let commands = host.take_commands();
     for expected in ["team join bingo_red Carol", "clear Carol", "gamemode survival Carol", "tp Carol Alice"] {
@@ -608,14 +619,17 @@ fn a_reset_forgets_the_votes_of_the_last_game() {
     host.take();
 
     // Alice votes in the first game; Bob has not, so the vote waits.
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote next"), "Vote recorded (1 of 2 votes).");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote next"), "Alice is ready!");
 
     // Reset, then a second game that ends. Alice's old vote must not count for her now.
     run(&mut session, &mut host, None, "reset");
+    // Back in the lobby the teams are gone (`keepTeamsAfterRoundEnds` is off).
+    run(&mut session, &mut host, Some(ALICE), "join red");
+    run(&mut session, &mut host, Some(BOB), "join blue");
     run(&mut session, &mut host, None, "start");
     run(&mut session, &mut host, None, "end");
     host.take();
-    assert_eq!(run(&mut session, &mut host, Some(BOB), "vote keep"), "Vote recorded (1 of 2 votes).");
+    assert_eq!(run(&mut session, &mut host, Some(BOB), "vote keep"), "Bob is ready!");
     assert!(status(&mut session, &mut host).contains("Postgame"), "only Bob has voted in this game");
 }
 
@@ -628,12 +642,12 @@ fn a_resume_forgets_the_votes_before_it() {
     run(&mut session, &mut host, None, "end");
     host.take();
 
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote keep"), "Vote recorded (1 of 2 votes).");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote keep"), "Alice is ready!");
     assert_eq!(run(&mut session, &mut host, None, "resume"), "The game continues.");
     run(&mut session, &mut host, None, "end");
     host.take();
 
     // Alice's vote from before the resume is gone: Bob's vote alone is 1 of 2.
-    assert_eq!(run(&mut session, &mut host, Some(BOB), "vote keep"), "Vote recorded (1 of 2 votes).");
+    assert_eq!(run(&mut session, &mut host, Some(BOB), "vote keep"), "Bob is ready!");
     assert!(status(&mut session, &mut host).contains("Postgame"));
 }

@@ -222,6 +222,10 @@ fn back_in_the_lobby_and_into_the_next_round_players_are_clean_again() {
     }
     assert!(host.stats_reset.contains(&ALICE));
     host.take();
+    // Back in the lobby everyone picks a team again (`TeamController` clears them on entering PREGAME).
+    run(&mut session, &mut host, ALICE, "join red");
+    run(&mut session, &mut host, BOB, "join blue");
+    host.take();
     assert_eq!(run(&mut session, &mut host, ALICE, "start"), "Starting the game...");
     for line in CLEAN {
         assert!(host.has(line), "next round: missing `{line}`: {:#?}", host.commands);

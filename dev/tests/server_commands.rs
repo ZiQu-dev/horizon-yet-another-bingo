@@ -89,7 +89,7 @@ fn timelimit_without_value_shows_usage() {
 #[test]
 fn join_without_team_shows_usage_and_extra_words_are_rejected() {
     assert!(parse("join").unwrap_err().starts_with("Usage: join <team>"));
-    assert!(parse("join red blue").unwrap_err().starts_with("Too many arguments for 'join'"));
+    assert!(parse("join red blue green").unwrap_err().starts_with("Too many arguments for 'join'"));
 }
 
 #[test]

@@ -461,7 +461,7 @@ fn every_phase_round_trips_through_the_snapshot() {
     let playing = session.snapshot_json();
     assert_eq!(serde_json::from_str::<Value>(&playing).unwrap()["phase"], "Playing");
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "end"), "Stopped the game!");
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote keep"), "Vote recorded (1 of 2 votes).");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "vote keep"), "Alice is ready!");
     let postgame = session.snapshot_json();
     let postgame_value: Value = serde_json::from_str(&postgame).unwrap();
     assert_eq!(postgame_value["phase"], "Postgame");
@@ -612,7 +612,7 @@ fn the_saved_game_is_written_when_play_begins_and_at_each_change_during_play() {
     host.online.push(player(CAROL, "Carol"));
     session.on_join(&mut host, &player(CAROL, "Carol"));
     assert_eq!(saved(&host).unwrap()["spectators"], json!([uuid(CAROL)]));
-    assert_eq!(run(&mut session, &mut host, Some(CAROL), "join red"), "Moved player Carol onto team Red!");
+    assert_eq!(run(&mut session, &mut host, None, "join red Carol"), "Moved player Carol onto team Red!");
     let members = saved(&host).unwrap()["members"].clone();
     assert!(members.as_array().unwrap().contains(&json!({ "uuid": uuid(CAROL), "team": "bingo_red" })), "{members}");
 

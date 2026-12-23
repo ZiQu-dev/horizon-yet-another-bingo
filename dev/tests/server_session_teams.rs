@@ -336,6 +336,8 @@ fn a_player_on_no_team_blocks_the_start_until_ignore_warnings_makes_them_a_spect
         &[(ALICE, "red"), (BOB, "blue")],
     );
 
+    host.take_commands();
+    host.take();
     let refused = run(&mut session, &mut host, Some(ALICE), "start");
     assert!(refused.starts_with("1 player(s) are not on a team"), "{refused}");
     assert!(refused.contains("join") && refused.contains("shuffleteams") && refused.contains("ignore_warnings"), "{refused}");
@@ -376,6 +378,7 @@ fn shuffleteams_deals_the_players_to_distinct_teams_and_leaves_spectators_out() 
     assert_eq!(run(&mut session, &mut host, None, "shuffleteams 0"), "shuffleteams needs a whole number of at least 1, got '0'");
     assert_eq!(run(&mut session, &mut host, None, "shuffleteams 9"), "Team count must be between 1 and 8, not 9.");
     assert_eq!(run(&mut session, &mut host, None, "shuffleteams 2"), "Teams have been shuffled!");
+    host.take_commands();
 
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "start"), "Starting the game...");
     let commands = host.take_commands();
@@ -416,8 +419,8 @@ fn the_ready_timer_counts_ticks_and_starts_the_game_when_its_share_runs_out() {
     session.on_packet(&mut host, ALICE, "set_ready", &READY_V1);
     host.take();
 
-    // The first tick starts the timer. After ten ticks the screen has run 9 ticks (450 ms) of the length it has at a
-    // half ready share: 600 s * (1 - 1/2) = 300 s. So 300 000 - 450 = 299 550 ms remain.
+    // The ready press starts the timer (`ReadyService.setReady`). After ten ticks the screen has run 10 ticks (500 ms)
+    // of the length it has at a half ready share: 600 s * (1 - 1/2) = 300 s. So 300 000 - 500 = 299 500 ms remain.
     for _ in 0..10 {
         session.tick(&mut host);
     }
@@ -425,16 +428,16 @@ fn the_ready_timer_counts_ticks_and_starts_the_game_when_its_share_runs_out() {
     let bob_screen = ready_of(&only(&sent, BOB, "ready_timer_update_v2"));
     assert!(bob_screen.is_running && !bob_screen.is_ready);
     assert_eq!((bob_screen.ready_players, bob_screen.total_players), (1, 2));
-    assert_eq!(bob_screen.remaining_millis, 299_550);
+    assert_eq!(bob_screen.remaining_millis, 299_500);
     assert!(ready_of(&only(&sent, ALICE, "ready_timer_update_v2")).is_ready);
 
-    // The timer reaches zero on the 6001st tick (the first counted as the start), so the game starts then.
-    for _ in 10..6000 {
+    // The timer reaches zero on the 6000th tick, so the game starts then.
+    for _ in 10..5999 {
         session.tick(&mut host);
     }
-    assert!(run(&mut session, &mut host, None, "status").contains("Pregame"), "still 50 ms to go at tick 6000");
+    assert!(run(&mut session, &mut host, None, "status").contains("Pregame"), "still 50 ms to go at tick 5999");
     session.tick(&mut host);
-    assert!(run(&mut session, &mut host, None, "status").contains("Playing"), "started on tick 6001");
+    assert!(run(&mut session, &mut host, None, "status").contains("Playing"), "started on tick 6000");
 }
 
 #[test]
@@ -526,13 +529,13 @@ fn commands_outside_their_state_fail_and_change_nothing() {
     host.take();
     host.take_commands();
 
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "join blue"), "Teams can be changed only before the game starts.");
+    // An operator, as this host's players are, may still join mid-game (`JoinCommand`); the refusal of anyone else is
+    // in run2_teams.rs.
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "shuffleteams 2"), "Teams can be changed only before the game starts.");
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "spectator"), "Teams can be changed only before the game starts.");
-    assert_eq!(run(&mut session, &mut host, Some(ALICE), "ready"), "Ready is possible only before the game starts.");
+    assert_eq!(run(&mut session, &mut host, Some(ALICE), "ready"), "Ready is possible only before and after a game.");
     assert_eq!(
         run(&mut session, &mut host, Some(ALICE), "ready cancel"),
-        "The ready timer can be cancelled only before the game starts."
+        "The ready timer can be cancelled only before or after a game."
     );
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "start"), "The game is not in Pregame (Playing).");
     assert!(host.take().is_empty(), "the refused commands sent nothing");
