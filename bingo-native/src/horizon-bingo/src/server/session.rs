@@ -23,6 +23,7 @@ use super::multicard::{
     team_score, CardCompletion, CardState, Completion, CompletionOutcome, EndCause, Rules, StalemateAction, StalemateReason,
     compare_teams, leading_team, StalemateBehavior, TeamRound, WinCondition,
 };
+use super::map_render::Decoration as MapDecoration;
 use super::objectives::{self, Runtime};
 use super::options::{EndWhen, Goal, Mode, Options};
 use super::prefs::{self, Setting};
@@ -38,6 +39,7 @@ use super::wire;
 use crate::buf::decode;
 use crate::card_tile::TierLabel;
 use crate::game::GameStatus;
+use crate::item::ItemStack;
 use crate::game_over::ScoreRanking;
 use crate::ready::SetReadyPacket;
 use crate::update_settings::PlayerSettings;
@@ -200,6 +202,8 @@ pub struct Session {
     missed_start: BTreeSet<u128>,
     /// Items each player found this round, for the history and `stats` (see `stats::Captures`).
     captures: Captures,
+    /// The picture of each advancement a square can hold, as the host reads it (`ServerHost::advancement_icon`).
+    advancement_icons: BTreeMap<String, Option<String>>,
     /// Each card's objective state (`objectives::Runtime`), indexed like `cards`. Read by a card with objective squares.
     objective_runtime: Vec<Runtime>,
     /// Each player's inventory as last reported (`on_inventory`), by player: what the objective squares are read from.
@@ -303,6 +307,7 @@ impl Session {
             frozen: BTreeSet::new(),
             missed_start: BTreeSet::new(),
             captures: Captures::default(),
+            advancement_icons: BTreeMap::new(),
             objective_runtime: Vec::new(),
             held: HashMap::new(),
             reported: HashSet::new(),
@@ -1148,7 +1153,8 @@ impl Session {
             }
         }
 
-        settle_pending(&mut rounds, self.cards.len(), || self.make_card(now));
+        let pool = self.open_pool(&*host);
+        settle_pending(&mut rounds, self.cards.len(), || self.make_card(now, &pool));
         // The cards completed by this event (a team whose count of completions grew).
         let completed: Vec<(String, bool)> = rounds
             .iter()
@@ -1271,12 +1277,34 @@ impl Session {
         changed
     }
 
+    /// The pool a card made during play draws from: without the advancements a player of the round already has, which
+    /// could not be earned again (`listExcludedIds`, AdvancementObjectiveManager.kt).
+    fn open_pool(&self, host: &dyn ServerHost) -> Pool {
+        let mut pool = self.card_pool();
+        let players: Vec<u128> = self.teams.teams().into_iter().flat_map(|team| self.teams.members(team)).collect();
+        for (items, weights) in pool.tiers.iter_mut().zip(pool.weights.iter_mut()) {
+            let open: Vec<bool> = items
+                .iter()
+                .map(|key| match objectives::objective_of_key(key) {
+                    Some(objectives::Objective::Advancement { id, .. }) => {
+                        !players.iter().any(|&player| host.has_advancement(player, &id))
+                    }
+                    _ => true,
+                })
+                .collect();
+            let mut keep = open.iter();
+            items.retain(|_| keep.next() == Some(&true));
+            let mut keep = open.iter();
+            weights.retain(|_| keep.next() == Some(&true));
+        }
+        pool
+    }
+
     /// Makes the next card of the round, seeded with the round's seed plus 31 times its index. Returns its index.
-    fn make_card(&mut self, now: u64) -> usize {
+    fn make_card(&mut self, now: u64, pool: &Pool) -> usize {
         let index = self.cards.len();
         let seed = self.seed.wrapping_add(31 * index as u64);
-        let pool = self.card_pool();
-        self.cards.push(generate_card(seed, &pool, self.rules.tier_counts));
+        self.cards.push(new_card(seed, pool, self.rules.tier_counts));
         self.owners.push(HashMap::new());
         self.objective_runtime.push(Runtime::default());
         self.card_started.push(now);
@@ -1470,6 +1498,7 @@ impl Session {
     /// The game's part of a tick: the lobby, the game's own tick and its events.
     fn tick_game(&mut self, host: &mut dyn ServerHost) {
         self.ensure_loaded(host);
+        self.learn_advancement_icons(host);
         self.ticks += 1;
         if self.game.status() != GameStatus::Pregame {
             // `resetWhenEveryoneDisconnects` (the original's `ResetOnLeaveController`): an ended game that nobody is in goes
@@ -1599,15 +1628,19 @@ impl Session {
                 flash_since: self.flashes.flash_since(key, index),
             })
             .collect();
-        Some(map_items::card_view(Some(color), &views, &squares, self.rules.mode.lockout()))
+        let mut view = map_items::card_view(Some(color), &views, &squares, self.rules.mode.lockout());
+        self.dress_map(self.card_of(key)?, &mut view);
+        Some(view)
     }
 
     /// The preview card as the lobby shows it: the card the round will play (same seed), with every square as a player
     /// on no team sees it.
     fn preview_view(&self, team: Option<&str>) -> CardView {
-        let card = generate_card(self.seed, &self.card_pool(), self.rules.tier_counts);
+        let card = new_card(self.seed, &self.card_pool(), self.rules.tier_counts);
         let views = hidden_consume::tile_views(&card, self.rules.hidden_consume, false, None, false);
-        map_items::card_view(team, &views, &vec![SquareState::default(); CARD_SQUARES], false)
+        let mut view = map_items::card_view(team, &views, &vec![SquareState::default(); CARD_SQUARES], false);
+        self.dress_map(&card, &mut view);
+        view
     }
 
     /// Runs a command typed by `player` (or the console, `None`) and returns the text to answer with. `line` is what
@@ -2012,7 +2045,7 @@ impl Session {
     /// the card holds at the start (`GameService.start`, `CommandStartWillImmediatelyEnd`). Nothing overrides it. The
     /// card is the one the round deals (`begin_round`).
     fn goal_met_warning(&self) -> Option<String> {
-        let card = generate_card(self.seed, &self.card_pool(), self.rules.tier_counts);
+        let card = new_card(self.seed, &self.card_pool(), self.rules.tier_counts);
         let squares = objectives::card_squares(&card)?;
         let held: Vec<usize> = squares
             .iter()
@@ -2144,7 +2177,7 @@ impl Session {
     /// Makes the card and shows the game to everyone online.
     fn begin_round(&mut self, host: &mut dyn ServerHost) {
         let pool = self.card_pool();
-        self.cards = vec![generate_card(self.seed, &pool, self.rules.tier_counts)];
+        self.cards = vec![new_card(self.seed, &pool, self.rules.tier_counts)];
         self.card_started = vec![0];
         self.team_card = self.teams.teams().into_iter().map(|key| (key.to_string(), 0)).collect();
         self.completions.clear();
@@ -2177,6 +2210,7 @@ impl Session {
             .filter(|&member| !players.iter().any(|player| player.uuid == member))
             .collect();
         for player in &players {
+            host.clear_advancements(player.uuid, &player.name);
             if self.teams.team_of(player.uuid).is_some() {
                 host.command(&format!("gamemode survival {}", player.name));
                 if self.rules.elytra {
@@ -2190,10 +2224,23 @@ impl Session {
                 host.command(&format!("gamemode spectator {}", player.name));
             }
         }
+        self.learn_advancement_icons(host);
+        self.prime_objectives(host);
         for player in &players {
             self.send_round(host, player.uuid);
         }
         // The game starts: the first save of it, once the round's state is whole.
+        self.save_playing(host);
+    }
+
+    /// The statistic baselines of the first card, read as play begins (`Runtime::prime`).
+    fn prime_objectives(&mut self, host: &mut dyn ServerHost) {
+        let Some(squares) = self.card_objectives(0) else { return };
+        let members: Vec<u128> = self.teams.teams().into_iter().flat_map(|team| self.teams.members(team)).collect();
+        let facts = objectives::HostFacts { held: &self.held, host: &*host };
+        if let Some(runtime) = self.objective_runtime.first_mut() {
+            runtime.prime(&squares, &members, &facts);
+        }
         self.save_playing(host);
     }
 
@@ -2577,9 +2624,10 @@ impl Session {
         // The seed moves on with each batch: the scored items only grow, so no two batches share a seed.
         let batch: u64 = self.persistent.values().map(|score| score.items as u64).sum();
         let seed = self.seed.wrapping_add(batch);
-        let pool = self.card_pool();
+        let pool = self.open_pool(&*host);
         if let Some(card) = self.cards.first_mut() {
             replace_squares(seed, &pool, card, &indices);
+            objectives::roll_numbers(seed, card, indices.iter().copied());
         }
         if let Some(runtime) = self.objective_runtime.first_mut() {
             runtime.forget(&indices);
@@ -2614,18 +2662,90 @@ impl Session {
     fn tiles_for(&self, host: &dyn ServerHost, viewer: &str, should_notify: bool) -> Option<(&'static str, Vec<u8>)> {
         let index = self.card_index_of(viewer);
         let card = self.cards.get(index)?;
-        if let Some(squares) = self.card_objectives(index) {
-            let none: &[usize] = &[];
-            let found = self.progress.get(viewer).map_or(none, |progress| progress.found.as_slice());
-            let item_id = |item: &str| host.item_numeric_id(item);
-            let views = self.views_for(Some(viewer));
-            let tiles = objectives::card_from_objectives_seen(viewer, &squares, found, &views, &item_id, &objectives::Tags::new(), should_notify).ok()?;
-            return Some(if self.rules.mode.lockout() { lock_tiles(tiles, viewer, &self.found_on(index)) } else { tiles });
-        }
         let found = self.found_on(index);
         let item_id = |item: &str| host.item_numeric_id(item);
         let views = self.views_for(Some(viewer));
-        Some(wire::card_tiles_locked(viewer, card, &found, &views, &item_id, should_notify, self.rules.mode.lockout()))
+        let mut packet = wire::card_tiles_seen_packet(viewer, card, &found, &views, &item_id, should_notify, self.rules.mode.lockout());
+        if let Some(squares) = self.card_objectives(index) {
+            // A square that is not a plain item takes its own picture, name and lore; the hidden state and the other
+            // teams stay as every card has them.
+            for ((_, tile), (square, held)) in packet.tiles.iter_mut().zip(squares.iter().zip(&card.squares)) {
+                if tile.is_hidden || matches!(square.objective, objectives::Objective::Item { .. }) {
+                    continue;
+                }
+                let is_found = tile.image.is_achieved;
+                let own = objectives::to_tile(viewer, square, 0, is_found, &item_id, &objectives::Tags::new());
+                tile.id = own.id;
+                tile.image = own.image;
+                tile.image_list = own.image_list;
+                tile.action = own.action;
+                tile.name = own.name;
+                let tier_line = tile.lore.pop();
+                tile.lore = own.lore;
+                tile.lore.pop();
+                tile.lore.extend(tier_line);
+                if let objectives::Objective::Advancement { id, .. } = &square.objective {
+                    if let Some(item) = self.advancement_icons.get(id).and_then(Option::as_deref) {
+                        tile.image.item =
+                            item_id(item).map(|id| ItemStack { count: 1, item: id, added: vec![], removed: vec![] });
+                    }
+                }
+                objectives::dress_tile(tile, &held.item, &item_id);
+            }
+        }
+        Some(wire::encode_card_tiles(&packet))
+    }
+
+    /// Reads the pictures of the advancement squares the cards can hold, once.
+    fn learn_advancement_icons(&mut self, host: &mut dyn ServerHost) {
+        if !self.advancement_icons.is_empty() || !(self.rules.objectives || !self.cards.is_empty()) {
+            return;
+        }
+        let pool = if self.rules.objectives { objectives::with_objectives(&self.pool) } else { self.pool.clone() };
+        let cards = self.cards.iter().flat_map(|card| card.squares.iter().map(|square| &square.item));
+        let ids: BTreeSet<String> = pool
+            .tiers
+            .iter()
+            .flatten()
+            .chain(cards)
+            .filter_map(|key| match objectives::objective_of_key(key) {
+                Some(objectives::Objective::Advancement { id, .. }) => Some(id),
+                _ => None,
+            })
+            .collect();
+        for id in ids {
+            let icon = host.advancement_icon(&id);
+            self.advancement_icons.insert(id, icon);
+        }
+    }
+
+    /// An objective square's picture and mark on a map; plain item squares are left as they are.
+    fn dress_map(&self, card: &Card, view: &mut CardView) {
+        let Some(squares) = objectives::card_squares(card) else { return };
+        for ((tile, square), held) in view.tiles.iter_mut().zip(&squares).zip(&card.squares) {
+            if tile.hidden || matches!(square.objective, objectives::Objective::Item { .. }) {
+                continue;
+            }
+            let (item, mark) = match &square.objective {
+                objectives::Objective::OneOf { entries, .. } | objectives::Objective::AllOf { entries, .. } => {
+                    (objectives::expand(entries, &objectives::Tags::new()).into_iter().next(), MapDecoration::MultiItem)
+                }
+                objectives::Objective::Inverse { of, .. } => (
+                    match of.as_ref() {
+                        objectives::Objective::Item { item } => Some(item.clone()),
+                        _ => None,
+                    },
+                    MapDecoration::Forbidden,
+                ),
+                objectives::Objective::Advancement { id, .. } => {
+                    (self.advancement_icons.get(id).cloned().flatten(), MapDecoration::Advancement)
+                }
+                _ => (None, MapDecoration::Advancement),
+            };
+            let display = objectives::display_of_key(&held.item);
+            tile.item = display.item.or(item);
+            tile.decoration = if display.forbidden { MapDecoration::Forbidden } else { mark };
+        }
     }
 
     /// Every square as `viewer` sees it (hidden-items mode, see `hidden_consume::tile_views`). `None` is a player on no
@@ -2696,8 +2816,16 @@ impl Session {
         let claimed: Vec<usize> = if self.rules.mode.lockout() {
             let Some(owners) = self.owners.get_mut(index) else { return };
             let dropped: Vec<usize> = before.iter().filter(|square| !found.contains(square)).copied().collect();
+            // A square a team loses (a statistic out of range, inventory mode) is free again.
             release_lockout(owners, team, &dropped);
-            scoring::claim_lockout(owners, team, &newly)
+            // Lockout does not touch an inverse square: every team whose players kept clear of it holds it
+            // (InverseObjectiveManager.kt does not go through `ObjectiveService.getPlayers`).
+            let (inverse, others): (Vec<usize>, Vec<usize>) =
+                newly.iter().partition(|&&square| matches!(squares[square].objective, objectives::Objective::Inverse { .. }));
+            let mut claimed = scoring::claim_lockout(owners, team, &others);
+            claimed.extend(inverse);
+            claimed.sort_unstable();
+            claimed
         } else {
             newly.clone()
         };
@@ -2715,6 +2843,7 @@ impl Session {
         self.captures.gained(team, who, &claimed);
         self.captures.lost(team, &removed);
         let name = player_name(&*host, who);
+        self.flashes.note_scored(team, &claimed, self.ticks);
         for square in &claimed {
             // Consume items: from the member whose report found the square, else from one who holds its items.
             let taker = finder.iter().chain(&members).find_map(|member| {
@@ -2726,18 +2855,33 @@ impl Session {
                 let from = player_name(&*host, member);
                 self.queue_consume(host, &from, held, &items);
             }
-            let label = objectives::describe(&squares[*square].objective);
-            self.announce_item(host, team, &texts::objective_captured(&name, &label), &texts::hidden_item_captured(&name));
+        }
+        let keys: Vec<(usize, String)> = claimed
+            .iter()
+            .chain(&removed)
+            .filter_map(|&square| Some((square, self.cards.get(index)?.squares.get(square)?.item.clone())))
+            .collect();
+        for (square, key) in &keys {
+            let (label, label_key) = square_label(&squares[*square].objective, key, &*host);
+            let (shown, hidden) = if claimed.contains(square) {
+                (texts::objective_captured(&name, &label), texts::hidden_item_captured(&name))
+            } else {
+                (texts::item_lost(team_name(team), &label, String::new()), texts::hidden_item_lost(team_name(team)))
+            };
+            let shown = match label_key {
+                Some(label_key) => shown.with_arg_key(1, label_key),
+                None => {
+                    let mut shown = shown;
+                    shown.arg_keys.iter_mut().for_each(|arg| *arg = None);
+                    shown
+                }
+            };
+            self.announce_item(host, team, &shown, &hidden);
         }
         self.send_tiles_after_find(host, team);
         self.send_lost(host, team, removed.len());
         if !claimed.is_empty() {
             self.send_score_to_all(host, team);
-        }
-        for square in &removed {
-            let label = objectives::describe(&squares[*square].objective);
-            let shown = texts::item_lost(team_name(team), short_name(&label), host.item_name_key(&label));
-            self.announce_item(host, team, &shown, &texts::hidden_item_lost(team_name(team)));
         }
         self.announce_lines(host, team, &standing);
         self.check_goals(host);
@@ -3527,34 +3671,6 @@ fn stalemate_end_reason(cause: EndCause) -> Line {
     }
 }
 
-/// Lockout on a card of objective squares: the squares another team has and `viewer` has not are locked and name it.
-fn lock_tiles(
-    (path, payload): (&'static str, Vec<u8>),
-    viewer: &str,
-    found_by: &[(&str, &[usize])],
-) -> (&'static str, Vec<u8>) {
-    let Ok(mut packet) = crate::buf::decode(&payload, crate::update_card_tiles::CardTilesPacket::read) else {
-        return (path, payload);
-    };
-    for (index, tile) in &mut packet.tiles {
-        let square = *index as usize;
-        let others: Vec<String> = found_by
-            .iter()
-            .filter(|entry| entry.0 != viewer && entry.1.contains(&square))
-            .map(|entry| entry.0.to_string())
-            .collect();
-        if others.is_empty() || found_by.iter().any(|entry| entry.0 == viewer && entry.1.contains(&square)) {
-            continue;
-        }
-        tile.is_locked = true;
-        // A hidden square shows the lock without saying who holds it, as `card_tiles_locked` does.
-        if !tile.is_hidden {
-            tile.team_keys = others;
-        }
-    }
-    (path, crate::buf::encode(|w| packet.write(w).expect("update_card_tiles: a tile fails to write")))
-}
-
 /// Frees the squares `team` owns among `lost` (lockout with inventory mode).
 fn release_lockout(owners: &mut HashMap<usize, String>, team: &str, lost: &[usize]) {
     for square in lost {
@@ -3993,4 +4109,26 @@ fn java_duration(millis: i64) -> String {
         out.push('S');
     }
     out
+}
+
+/// A new card from `pool`, with the random goals of its challenge squares rolled.
+fn new_card(seed: u64, pool: &Pool, tier_counts: [usize; 5]) -> Card {
+    let mut card = generate_card(seed, pool, tier_counts);
+    objectives::roll_numbers(seed, &mut card, 0..CARD_SQUARES);
+    card
+}
+
+/// What a chat line calls a square, with the translation key a client shows in its place when there is one.
+fn square_label(objective: &objectives::Objective, key: &str, host: &dyn ServerHost) -> (String, Option<String>) {
+    match objective {
+        objectives::Objective::Item { item } => (short_name(item).to_string(), Some(host.item_name_key(item))),
+        objectives::Objective::Advancement { id, .. } => {
+            (id.clone(), Some(objectives::advancement_text_key(id, "title")))
+        }
+        _ => match objectives::display_of_key(key).name {
+            // A name with arguments cannot be a bare key in a line: its English is sent.
+            Some((translate, fallback, args)) => (fallback, args.is_empty().then_some(translate)),
+            None => (objectives::describe(objective), None),
+        },
+    }
 }

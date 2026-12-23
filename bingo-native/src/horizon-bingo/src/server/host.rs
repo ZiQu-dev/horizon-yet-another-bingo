@@ -86,6 +86,16 @@ pub trait ServerHost {
     fn has_advancement(&self, _player: u128, _id: &str) -> bool {
         false
     }
+    /// Takes every advancement from a player, as a round's start does (`PlayerController.respawnPlayer`,
+    /// `clearAdvancements`). The default queues vanilla's command.
+    fn clear_advancements(&mut self, _player: u128, name: &str) {
+        self.command(&format!("advancement revoke {name} everything"));
+    }
+    /// The item an advancement is shown with in vanilla (`DisplayInfo.icon`), the picture of its square. `None` when
+    /// the host cannot read it. The default is `None`.
+    fn advancement_icon(&mut self, _id: &str) -> Option<String> {
+        None
+    }
     /// A new map of the overworld showing `pixels` (16 384 map colour ids, row by row), kept by the world, under an id
     /// that stays for the server's life. `None` when the host cannot make one. The default is `None`.
     fn new_map(&mut self, _pixels: &[u8]) -> Option<i32> {
