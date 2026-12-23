@@ -15,6 +15,9 @@ pub enum Command {
     Help,
     Status,
     Start { ignore_warnings: bool },
+    /// `start allow_spectators`: players on no team watch (the original's sneak click on START); every other warning
+    /// still stops the start.
+    StartSpectators,
     End,
     Reset,
     /// `defaults`: every round rule back to its default, before the game starts.
@@ -175,6 +178,7 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "start" => match args.as_slice() {
             [] => Ok(Command::Start { ignore_warnings: false }),
             [option] if option.eq_ignore_ascii_case("ignore_warnings") => Ok(Command::Start { ignore_warnings: true }),
+            [option] if option.eq_ignore_ascii_case("allow_spectators") => Ok(Command::StartSpectators),
             [option] => Err(format!("Unknown option '{option}' for start. Usage: start [ignore_warnings]")),
             _ => Err("Too many arguments for 'start'. Usage: start [ignore_warnings]".to_string()),
         },
@@ -270,11 +274,22 @@ pub fn chat_shortcut(message: &str) -> Option<Command> {
     }
 }
 
+/// The permission level of an operator on a dedicated server.
+pub const OP_LEVEL: u8 = 2;
+
+/// Whether a player counts as an operator (the original's `FallbackPermissionsApi`: `isSingleplayer ||
+/// hasPermissionLevel(2)`). On the integrated server of a single-player game (opened to LAN too) everyone does, whether
+/// the world allows cheats or not; on a dedicated server only a player of operator level.
+pub fn counts_as_operator(integrated_server: bool, permission_level: Option<u8>) -> bool {
+    integrated_server || permission_level.is_some_and(|level| level >= OP_LEVEL)
+}
+
 /// Whether the command needs operator rights. Start, end, reset, shuffleteams, ready cancel, timelimit, the round
 /// settings (goal, mode, card modes, endwhen, toggles, spawndistance) and resume do; the rest are open to every player.
 pub fn requires_op(command: &Command) -> bool {
     match command {
         Command::Start { .. }
+        | Command::StartSpectators
         | Command::End
         | Command::Reset
         | Command::Defaults

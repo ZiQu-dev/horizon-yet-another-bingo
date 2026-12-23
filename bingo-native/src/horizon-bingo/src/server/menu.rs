@@ -37,6 +37,10 @@ pub const ROOT_TEAMS_MORE_SLOT: usize = 16;
 pub const ROOT_SHUFFLE_SLOT: usize = 11;
 /// The root page's reset defaults slot: every rule back to its default.
 pub const ROOT_DEFAULTS_SLOT: usize = 24;
+/// The reset prompt's red button.
+pub const RESET_CONFIRM_SLOT: usize = 21;
+/// The reset prompt's question, the original's text.
+const RESET_WARNING: &str = "This will reset all options to their default values! Any modified settings will be cleared.";
 /// The spawn distances the Features page offers, in chunks.
 pub const SPAWN_DISTANCES: [u32; 4] = [10, 25, 50, 100];
 /// The reply of a successful `start`, as the session gives it.
@@ -57,6 +61,8 @@ pub enum Page {
     Goal,
     Items,
     Warnings(String),
+    /// `Reset Defaults` asks first (the original's `MenuState.ResetPrompt`).
+    ResetPrompt,
 }
 
 /// What a slot does when clicked.
@@ -176,6 +182,7 @@ pub fn slots(page: &Page, view: &View) -> Vec<(usize, Slot)> {
         Page::Goal => goal(view),
         Page::Items => items(view),
         Page::Warnings(text) => warnings(text, view),
+        Page::ResetPrompt => reset_prompt(view),
     }
 }
 
@@ -199,6 +206,11 @@ pub fn click(page: &Page, slot: usize, view: &View) -> Outcome {
     };
     match clicked.action {
         Action::None => Outcome::Nothing,
+        // The prompt's button resets the rules: only who may run that gets the prompt.
+        Action::Open(Page::ResetPrompt) => match gate_command("defaults".to_string(), view) {
+            Outcome::Run(_) => Outcome::Show(Page::ResetPrompt),
+            refused => refused,
+        },
         Action::Open(next) => Outcome::Show(next),
         Action::Close => Outcome::Close,
         Action::Run(line) => gate_command(line, view),
@@ -543,26 +555,26 @@ fn root(view: &View) -> Vec<(usize, Slot)> {
                 "reroll",
             ),
         ),
+        // While the auto shuffle is on there is no shuffle button (`Teams.kt`): the slot only says why.
         at(
             ROOT_SHUFFLE_SLOT,
-            button(
-                view,
-                "minecraft:ender_eye",
-                "Shuffle teams",
-                "Shuffles the players over the teams.",
-                &format!("shuffleteams {}", rules.team_count),
-            ),
+            if rules.team_auto_shuffle {
+                info("minecraft:ender_eye", "Shuffle teams", vec!["The teams are shuffled when the round starts.".to_string()])
+            } else {
+                button(
+                    view,
+                    "minecraft:ender_eye",
+                    "Shuffle teams",
+                    "Shuffles the players over the teams.",
+                    &format!("shuffleteams {}", rules.team_count),
+                )
+            },
         ),
-        at(
-            ROOT_DEFAULTS_SLOT,
-            button(
-                view,
-                "minecraft:barrier",
-                "Reset defaults",
-                "Puts every rule back to its default.",
-                "defaults",
-            ),
-        ),
+        at(ROOT_DEFAULTS_SLOT, {
+            let mut lore = vec!["Puts every rule back to its default.".to_string()];
+            lore.extend(gate(view));
+            link("minecraft:barrier", "Reset defaults", lore, Page::ResetPrompt)
+        }),
         at(
             ROOT_AUTO_SHUFFLE_SLOT,
             toggle(
@@ -961,6 +973,14 @@ fn items(view: &View) -> Vec<(usize, Slot)> {
         ),
     )];
     out.extend(difficulty_slots(view));
+    back_and_close(&mut out, Page::Root);
+    out
+}
+
+/// The question before the rules are reset (`bingo.options.reset_defaults.warning`), its button and the way back.
+fn reset_prompt(view: &View) -> Vec<(usize, Slot)> {
+    let mut out = vec![at(13, info("minecraft:bell", "Warning", wrap(RESET_WARNING)))];
+    out.push(at(RESET_CONFIRM_SLOT, button(view, "minecraft:red_concrete", "Reset Defaults", "Resets every option.", "defaults")));
     back_and_close(&mut out, Page::Root);
     out
 }

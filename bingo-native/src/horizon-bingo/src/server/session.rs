@@ -237,6 +237,8 @@ pub struct Session {
     night_vision: BTreeSet<u128>,
     /// The tick each player was last reset at, for the elytra mode's wait for the queued `clear`.
     reset_at: HashMap<u128, u64>,
+    /// The tick the players without a team were last told to join one, by a refused start.
+    missing_teams_notified: Option<u64>,
     /// The tick each team's score last changed at, for the tie announcement (the original's `scoreUpdatedAt`).
     score_updated: BTreeMap<String, u64>,
 }
@@ -334,6 +336,7 @@ impl Session {
             reset_at: HashMap::new(),
             missed_start: BTreeSet::new(),
             score_updated: BTreeMap::new(),
+            missing_teams_notified: None,
             options,
         }
     }
@@ -1435,9 +1438,29 @@ impl Session {
         self.hud.contains(&player)
     }
 
+    /// What the lobby panel's live tiles show: the rules, `players` online out of `max_players`, and the best time of
+    /// these rules (the original's `getBestTime`, which asks for one-player rounds only when one player is on).
+    pub fn panel_state(&self, players: usize, max_players: u32) -> super::lobby_scene::PanelState {
+        let rules = &self.rules;
+        super::lobby_scene::PanelState {
+            auto_shuffle: rules.team_auto_shuffle,
+            teams: rules.team_count,
+            goal: rules.goal,
+            replace_goals: rules.win_condition == WinCondition::ReplaceGoals,
+            time_limit: self.time_limit_minutes(),
+            difficulty: super::difficulty::PRESETS.iter().position(|(_, counts)| *counts == rules.tier_counts),
+            mode: rules.mode,
+            hidden_items: rules.hidden_consume.hidden_items,
+            consume_items: rules.hidden_consume.consume_items,
+            players,
+            max_players,
+            best_time_ms: stats::best_time(&self.history, &stats::rules_key(rules), players <= 1),
+        }
+    }
+
     /// Whether no game has started yet (`Pregame`): the only time the round options can change.
     pub fn is_pregame(&self) -> bool {
-        self.game.status() == GameStatus::Pregame
+        self.game.status() == GameStatus::Pregame && !self.starting()
     }
 
     /// Whether the game has ended and waits for the players' votes: the only time a plain chat vote counts.
@@ -1766,7 +1789,11 @@ impl Session {
         match command {
             Command::Help => format!("Usage: bingo {}", commands::usage()),
             Command::Status => self.status_text(),
-            Command::Start { ignore_warnings } => match self.start_game(host, ignore_warnings) {
+            Command::Start { ignore_warnings } => match self.start_game(host, ignore_warnings, false) {
+                Ok(()) => self.say(texts::start_success()),
+                Err(error) => error,
+            },
+            Command::StartSpectators => match self.start_game(host, false, true) {
                 Ok(()) => self.say(texts::start_success()),
                 Err(error) => error,
             },
@@ -1792,7 +1819,7 @@ impl Session {
             }
             Command::Defaults => {
                 // `resetToDefaults` copies every option, the time limit too.
-                if self.game.status() == GameStatus::Pregame {
+                if self.is_pregame() {
                     self.game.set_time_limit(self.options.game.time_limit_secs);
                     self.save_options(host);
                     send_all(host, self.game_status());
@@ -1809,7 +1836,19 @@ impl Session {
             Command::Reroll => self.reroll(host, player),
             Command::TeamCount(teams) => self.set_rule(host, |rules| rules.team_count = teams, "team count"),
             Command::Card => self.open_card(host, player),
-            Command::Goal(goal) => self.set_rule(host, |rules| rules.goal = goal, "goal"),
+            Command::Goal(goal) => self.set_rule(
+                host,
+                |rules| {
+                    // `setGoal`: at most a full card, unless scored goals are replaced.
+                    rules.goal = match goal {
+                        _ if rules.win_condition == WinCondition::ReplaceGoals => goal,
+                        Goal::Lines(n) => Goal::Lines(n.min(11)),
+                        Goal::Items(n) => Goal::Items(n.min(CARD_SQUARES as u32)),
+                        Goal::FullCard => Goal::FullCard,
+                    };
+                },
+                "goal",
+            ),
             Command::Mode(mode) => self.set_rule(
                 host,
                 |rules| {
@@ -2057,7 +2096,7 @@ impl Session {
         let eligible = self.lobby_start_eligible(&players);
         if self.ready.tick(&online, eligible) {
             // The checks above ran just now. Only the goal-met warning, which reads the card, can still refuse the start.
-            if let Err(warning) = self.start_game(host, false) {
+            if let Err(warning) = self.start_game(host, false, false) {
                 host.warn(&warning);
             }
             return;
@@ -2071,7 +2110,7 @@ impl Session {
     /// The teams change only when the start goes ahead.
     /// Where the host has the lobby flow, the start waits for it (`start_from_lobby`): the game begins with `begin_game`
     /// once the players are in the new overworld.
-    fn start_game(&mut self, host: &mut dyn ServerHost, ignore_warnings: bool) -> Result<(), String> {
+    fn start_game(&mut self, host: &mut dyn ServerHost, ignore_warnings: bool, allow_spectators: bool) -> Result<(), String> {
         if self.starting() {
             return Err(self.say(texts::already_starting()));
         }
@@ -2079,7 +2118,15 @@ impl Session {
             return Err(format!("The game is not in Pregame ({:?}).", self.game.status()));
         }
         let players = host.players();
-        let teams = self.plan_start(&players, ignore_warnings)?;
+        let teams = match self.plan_start(&players, ignore_warnings || allow_spectators) {
+            Ok(teams) => teams,
+            Err(error) => {
+                if !(ignore_warnings || allow_spectators) {
+                    self.notify_missing_teams(host, &players);
+                }
+                return Err(error);
+            }
+        };
         if !ignore_warnings {
             if let Some(warning) = self.lockout_warning(&teams) {
                 return Err(warning);
@@ -2096,6 +2143,26 @@ impl Session {
                 let seed = self.rng.next_u64();
                 self.start_from_lobby(port, seed)
             }
+        }
+    }
+
+    /// A refused start tells each player who has no team to join one, by a title, at most every 2 s
+    /// (`notifyPlayersMissingTeams`). Nothing when the auto shuffle gives the teams, or when nobody is without one.
+    fn notify_missing_teams(&mut self, host: &mut dyn ServerHost, players: &[Player]) {
+        if self.rules.team_auto_shuffle || self.missing_teams_notified.is_some_and(|tick| self.ticks < tick + 40) {
+            return;
+        }
+        let missing: Vec<u128> = players
+            .iter()
+            .map(|player| player.uuid)
+            .filter(|&player| self.teams.team_of(player).is_none() && !self.teams.is_spectator(player))
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        self.missing_teams_notified = Some(self.ticks);
+        for player in missing {
+            host.show_title(player, &texts::join_a_team(), &texts::join_a_team_message("/join"), None);
         }
     }
 
@@ -3301,6 +3368,17 @@ impl Session {
         }
     }
 
+    /// A command run by a button of the lobby panel or menu. Every button emits `OptionsChangedEvent` in the original
+    /// (`Button.kt`), which resets the ready countdown; the typed `shuffleteams` does not, so the shuffle button's reset
+    /// is made here (the other buttons' commands reset it themselves).
+    pub fn button_command(&mut self, host: &mut dyn ServerHost, player: u128, line: &str) -> String {
+        let reply = self.command(host, Some(player), line);
+        if line.starts_with("shuffleteams") && self.is_pregame() {
+            self.options_changed(host);
+        }
+        reply
+    }
+
     /// `/bingo status`: the state of the game, then one line per team that plays.
     fn status_text(&self) -> String {
         let mut lines = vec![format!("Status: {:?}.", self.game.status())];
@@ -3322,7 +3400,7 @@ impl Session {
 
     /// `/bingo shuffleteams <n>`: deals the online players into `n` teams. Those whose team changes lose their ready flag.
     fn shuffle_teams(&mut self, host: &mut dyn ServerHost, count: usize) -> String {
-        if self.game.status() != GameStatus::Pregame {
+        if !self.is_pregame() {
             return "Teams can be changed only before the game starts.".to_string();
         }
         let online: Vec<u128> = host.players().iter().map(|player| player.uuid).collect();
@@ -3449,6 +3527,9 @@ impl Session {
             self.time_limit_restore = Some(secs);
         }
         send_all(host, self.game_status());
+        if self.is_pregame() {
+            self.options_changed(host);
+        }
         self.save_playing(host);
         self.save_options(host);
         self.say(texts::time_limit_changed(secs))
@@ -3538,10 +3619,11 @@ impl Session {
     /// game starts (there is no card to redraw before that: the native lobby shows none). The seed is not saved, as the
     /// round's seed is not saved outside a game in progress.
     fn reroll(&mut self, host: &mut dyn ServerHost, player: Option<u128>) -> String {
-        if self.game.status() != GameStatus::Pregame {
+        if !self.is_pregame() {
             return "The card can be rerolled only before the game starts.".to_string();
         }
         self.seed = self.rng.next_u64();
+        self.options_changed(host);
         if let Some(player) = player {
             self.reroll_effect(host, player);
         }
@@ -3563,13 +3645,21 @@ impl Session {
         }
     }
 
+    /// The options changed before the game: the ready countdown starts over with nobody ready (`ReadyController`'s
+    /// `onChangeOptions`, which every button of the panel emits).
+    fn options_changed(&mut self, host: &mut dyn ServerHost) {
+        self.ready.clear();
+        self.send_ready_updates(host);
+    }
+
     /// Changes one round rule. Only before the game starts.
     fn set_rule(&mut self, host: &mut dyn ServerHost, change: impl FnOnce(&mut Options), what: &str) -> String {
-        if self.game.status() != GameStatus::Pregame {
+        if !self.is_pregame() {
             return format!("The {what} can be changed only before the game starts.");
         }
         change(&mut self.rules);
         self.save_options(host);
+        self.options_changed(host);
         self.options_text()
     }
 
@@ -3683,7 +3773,7 @@ impl Session {
                 // The original's NEXT_ROUND: reset the round, then start it at once, ignoring the warnings.
                 let events = self.game.reset();
                 self.dispatch(host, events);
-                return Some(match self.start_game(host, true) {
+                return Some(match self.start_game(host, true, true) {
                     Ok(()) => self.say(texts::vote_starts_next_round()),
                     Err(error) => error,
                 });

@@ -4,8 +4,7 @@
 use super::{MOD_ID, guarded, log};
 use horizon_bingo::lobby_world;
 use horizon_bingo::server::chat;
-use horizon_bingo::server::commands::{Command, chat_shortcut, parse, requires_op};
-use horizon_bingo::server::difficulty;
+use horizon_bingo::server::commands::{Command, OP_LEVEL, chat_shortcut, counts_as_operator, parse, requires_op};
 use horizon_bingo::server::game::GameOptions;
 use horizon_bingo::server::host::ServerHost;
 use horizon_bingo::server::lobby_scene;
@@ -37,13 +36,13 @@ use std::{
 const CHANNEL_PREFIX: &str = "yet-another-minecraft-bingo:";
 /// The command's first word, without its slash.
 const COMMAND: &str = "bingo";
-/// The operator level of the commands that change a game (the original asks for `CONFIGURE_GAME`).
-const OP_LEVEL: u8 = 2;
+/// Whether this process is a game client, so any server the mod runs in is its integrated server (set at registration).
+static CLIENT_PROCESS: AtomicBool = AtomicBool::new(false);
 /// The shortcuts a player or the console may type without `bingo`.
 const SHORTCUTS: [&str; 3] = ["join", "ready", "spectator"];
 /// The usages the mod registers, each with a line that parses to what it runs. The operator level comes from
 /// `commands::requires_op`, so the rule lives in one place.
-const USAGES: [(&str, &str); 63] = [
+const USAGES: [(&str, &str); 64] = [
     ("bingo status", "status"),
     ("bingo book", "book"),
     ("bingo help", "help"),
@@ -53,6 +52,7 @@ const USAGES: [(&str, &str); 63] = [
     ("bingo ready cancel", "ready cancel"),
     ("bingo start", "start"),
     ("bingo start ignore_warnings", "start ignore_warnings"),
+    ("bingo start allow_spectators", "start allow_spectators"),
     ("bingo end", "end"),
     ("bingo reset", "reset"),
     ("bingo shuffleteams <teams:integer>", "shuffleteams 2"),
@@ -323,13 +323,19 @@ fn online_name(host: &dyn mod_api::ServerHost, uuid: u128) -> Option<String> {
         .map(|p| p.name(host).unwrap_or_default())
 }
 
-/// Whether a player has the operator level the mod's operator commands need.
+/// What the process is, as registration says it: a client (its integrated server included) or a dedicated server.
+pub(crate) fn set_client_process(client: bool) {
+    CLIENT_PROCESS.store(client, Ordering::Relaxed);
+}
+
+/// Whether a player may run the mod's operator commands: anyone in single player (`counts_as_operator`), an operator on
+/// a dedicated server. The API's level is no use in single player: the world's own player is a guest of the server
+/// thread there, with level 0 even with cheats on (`player_permission_level`).
 // PORT-GAP: the API has no permission nodes, so the node `bingo.op` is read as operator level 2 (a permissions plugin
 // can no longer grant it on its own).
 fn is_op(host: &dyn mod_api::Host, uuid: u128) -> bool {
-    host.player(uuid)
-        .and_then(|p| p.permission_level(host))
-        .is_some_and(|level| level >= OP_LEVEL)
+    let level = host.player(uuid).and_then(|p| p.permission_level(host));
+    counts_as_operator(CLIENT_PROCESS.load(Ordering::Relaxed), level)
 }
 
 /// Horizon's `ServerHost` (the mod API) as the crate's `ServerHost`.
@@ -1408,7 +1414,9 @@ pub fn register_commands(commands: &mut Vec<mod_api::Command>) {
             ));
             continue;
         };
-        if requires_op(&command) {
+        // In single player the game's own level check would hide the command from the host (see `is_op`), so there the
+        // check is only `perform_command`'s.
+        if requires_op(&command) && !CLIENT_PROCESS.load(Ordering::Relaxed) {
             commands.push(mod_api::Command::op(usage, OP_LEVEL));
         } else {
             commands.push(mod_api::Command::new(usage));
@@ -1557,34 +1565,23 @@ fn open_lobby_page(host: &mut dyn mod_api::ServerHost, uuid: u128, page: Page) {
 
 /// What the lobby panel's live tiles show now: the rules the tiles read, and the players online out of `max_players`.
 pub(crate) fn panel_state(players: usize, max_players: u32) -> lobby_scene::PanelState {
-    with_session(|s| {
-        let rules = s.rules();
-        lobby_scene::PanelState {
-            auto_shuffle: rules.team_auto_shuffle,
-            teams: rules.team_count,
-            goal: rules.goal,
-            time_limit: s.time_limit_minutes(),
-            difficulty: difficulty::PRESETS.iter().position(|(_, counts)| *counts == rules.tier_counts),
-            mode: rules.mode,
-            hidden_items: rules.hidden_consume.hidden_items,
-            consume_items: rules.hidden_consume.consume_items,
-            players,
-            max_players,
-        }
-    })
+    with_session(|s| s.panel_state(players, max_players))
 }
 
 /// A click on a slot of the menu's root page from the lobby panel (start, reroll, auto shuffle, the team count, shuffle,
 /// reset defaults): what a click on that slot does, with no menu open. A refused start opens the menu on its warnings
 /// page, which offers the start anyway.
-pub(crate) fn panel_slot(host: &mut dyn mod_api::ServerHost, uuid: u128, slot: usize, sound: Option<&str>) {
+pub(crate) fn panel_slot(host: &mut dyn mod_api::ServerHost, uuid: u128, slot: usize, sound: Option<&str>, sneaking: bool) {
     let (rules, pregame, operator) = menu_view(&*host, uuid);
     let view = View {
         rules: &rules,
         pregame,
         operator,
     };
-    let outcome = menu::click(&Page::Root, slot, &view);
+    let outcome = match menu::click(&Page::Root, slot, &view) {
+        Outcome::Run(line) => Outcome::Run(lobby_scene::sneaking_line(line, sneaking)),
+        other => other,
+    };
     run_panel_outcome(host, uuid, outcome, sound);
 }
 
@@ -1621,13 +1618,20 @@ pub(crate) fn open_panel_page(host: &mut dyn mod_api::ServerHost, uuid: u128, pa
 fn run_panel_outcome(host: &mut dyn mod_api::ServerHost, uuid: u128, outcome: Outcome, sound: Option<&str>) {
     match outcome {
         Outcome::Tell(text) => tell_player(host, uuid, Text::literal(text)),
+        // Reset Defaults asks first, on a page of the chest menu.
+        Outcome::Show(page) => {
+            if let Some(sound) = sound {
+                ServerAdapter { host: &mut *host }.play_sound(uuid, sound);
+            }
+            open_lobby_page(host, uuid, page);
+        }
         Outcome::Run(line) => {
             if let Some(sound) = sound {
                 ServerAdapter { host: &mut *host }.play_sound(uuid, sound);
             }
             let reply = guarded("bingo panel command", || {
                 with_session(|s| {
-                    s.command(&mut ServerAdapter { host: &mut *host }, Some(uuid), &line)
+                    s.button_command(&mut ServerAdapter { host: &mut *host }, uuid, &line)
                 })
             })
             .unwrap_or_default();
@@ -1714,7 +1718,7 @@ pub fn menu_clicked(
         Outcome::Run(line) => {
             let reply = guarded("bingo menu command", || {
                 with_session(|s| {
-                    s.command(&mut ServerAdapter { host: &mut *host }, Some(uuid), &line)
+                    s.button_command(&mut ServerAdapter { host: &mut *host }, uuid, &line)
                 })
             })
             .unwrap_or_default();
@@ -1730,6 +1734,8 @@ pub fn menu_clicked(
                     .unwrap_or_else(PoisonError::into_inner)
                     .page(uuid, window);
                 if let Some(page) = page {
+                    // A confirmed reset goes back to the root page, as the original's prompt does.
+                    let page = if page == Page::ResetPrompt { Page::Root } else { page };
                     show_lobby_page(host, uuid, window, page);
                 }
             }

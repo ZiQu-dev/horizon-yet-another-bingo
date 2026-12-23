@@ -80,13 +80,19 @@ pub fn tick(host: &mut dyn ServerHost) {
             }
             slot_click => {
                 if let Some(slot) = lobby_scene::root_slot(slot_click) {
-                    server::panel_slot(host, player, slot, sound);
+                    let sneaking = matches!(slot_click, Click::Start) && sneaking(&*host, player);
+                    server::panel_slot(host, player, slot, sound, sneaking);
                 }
             }
         }
     }
     guarded("bingo lobby scene", || build_scene(host));
     guarded("bingo lobby tiles", || refresh_tiles(host));
+}
+
+/// Whether the player uses blocks as with sneak held.
+fn sneaking(host: &dyn ServerHost, player: u128) -> bool {
+    host.player(player).and_then(|player| player.is_secondary_use_active(host)).unwrap_or(false)
 }
 
 /// Makes the displays: the old ones (by tag) are removed first, so nothing doubles. Tried every `TRY_EVERY` ticks while a

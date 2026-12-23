@@ -184,6 +184,8 @@ pub struct PanelState {
     pub auto_shuffle: bool,
     pub teams: usize,
     pub goal: Goal,
+    /// The win condition replaces scored goals: the goal then has no full card and goes up to [`MAX_REPLACE_GOAL`].
+    pub replace_goals: bool,
     /// The time limit in minutes, `None` when off.
     pub time_limit: Option<u32>,
     /// Which of the difficulty presets the card's tier counts equal (an index into `difficulty::PRESETS`), if any.
@@ -194,6 +196,8 @@ pub struct PanelState {
     /// Players online and the most the server takes.
     pub players: usize,
     pub max_players: u32,
+    /// The best time of these rules in the history, in milliseconds, `None` when there is none.
+    pub best_time_ms: Option<i64>,
 }
 
 impl Default for PanelState {
@@ -202,6 +206,7 @@ impl Default for PanelState {
             auto_shuffle: false,
             teams: DEFAULT_TEAM_COUNT,
             goal: Goal::Lines(1),
+            replace_goals: false,
             time_limit: None,
             difficulty: Some(0),
             mode: Mode::Standard,
@@ -209,6 +214,7 @@ impl Default for PanelState {
             consume_items: false,
             players: 0,
             max_players: 8,
+            best_time_ms: None,
         }
     }
 }
@@ -319,6 +325,8 @@ pub fn tile_click(tile: Tile) -> Option<Click> {
 /// minutes (`Timer.kt`).
 const MAX_LINES: u32 = 11;
 const MAX_ITEMS: u32 = 25;
+/// The most the goal input takes with `Replace Goals` (`registerCardGoal`).
+const MAX_REPLACE_GOAL: u32 = 100;
 const MAX_TIME: u32 = 360;
 const TIME_STEP: u32 = 15;
 /// The presets the panel shows: the original's first four (impossible is left to the chest).
@@ -328,9 +336,11 @@ const PANEL_DIFFICULTIES: usize = 4;
 /// already at its end, a time limit already off). The same line the chest menu would run, so the menu's gate decides who
 /// may click.
 pub fn panel_command(action: PanelAction, state: &PanelState) -> Option<String> {
+    let full_card = !state.replace_goals;
+    let (max_lines, max_items) = if full_card { (MAX_LINES, MAX_ITEMS) } else { (MAX_REPLACE_GOAL, MAX_REPLACE_GOAL) };
     let goal = |goal: Goal| match goal {
         Goal::Lines(n) => format!("goal lines {n}"),
-        Goal::Items(n) if n >= MAX_ITEMS => "goal full_card".to_owned(),
+        Goal::Items(n) if full_card && n >= MAX_ITEMS => "goal full_card".to_owned(),
         Goal::Items(n) => format!("goal items {n}"),
         Goal::FullCard => "goal full_card".to_owned(),
     };
@@ -345,13 +355,13 @@ pub fn panel_command(action: PanelAction, state: &PanelState) -> Option<String> 
             _ => None,
         },
         PanelAction::GoalMore => match state.goal {
-            Goal::Lines(n) if n < MAX_LINES => Some(goal(Goal::Lines(n + 1))),
-            Goal::Items(n) if n < MAX_ITEMS => Some(goal(Goal::Items(n + 1))),
+            Goal::Lines(n) if n < max_lines => Some(goal(Goal::Lines(n + 1))),
+            Goal::Items(n) if n < max_items => Some(goal(Goal::Items(n + 1))),
             _ => None,
         },
         PanelAction::GoalKind => Some(match state.goal {
             // A full card of lines (`MAX_LINES`) turns into a full card of items (`MAX_ITEMS`), as the original does.
-            Goal::Lines(n) => goal(Goal::Items(if n >= MAX_LINES { MAX_ITEMS } else { n })),
+            Goal::Lines(n) => goal(Goal::Items(if full_card && n >= MAX_LINES { MAX_ITEMS } else { n })),
             Goal::Items(n) => goal(Goal::Lines(n.min(MAX_LINES))),
             Goal::FullCard => goal(Goal::Lines(MAX_LINES)),
         }),
@@ -365,6 +375,16 @@ pub fn panel_command(action: PanelAction, state: &PanelState) -> Option<String> 
         PanelAction::Mode(PanelMode::Inventory) => Some(format!("mode inventory {}", on_off(state.mode.inventory()))),
         PanelAction::Mode(PanelMode::HiddenItems) => Some(format!("mode hidden_items {}", on_off(state.hidden_items))),
         PanelAction::Mode(PanelMode::ConsumeItems) => Some(format!("mode consume_items {}", on_off(state.consume_items))),
+    }
+}
+
+/// The line a panel click runs when the clicker sneaks: a sneaking START lets the players on no team watch (the
+/// original's `allowSpectators = player.isSneaking`). Every other line is the same sneaking or not.
+pub fn sneaking_line(line: String, sneaking: bool) -> String {
+    if sneaking && line == "start" {
+        "start allow_spectators".to_owned()
+    } else {
+        line
     }
 }
 
@@ -475,7 +495,9 @@ pub fn title_commands(name: &str, title: &Line, subtitle: &Line, color: Option<&
     ]
 }
 
-/// The console command that plays `sound` to the player called `name`, at their own place.
+/// The console command that plays `sound` to the player called `name`, at their own place. It runs as the player: a bare
+/// console `playsound` plays at the console's place (the overworld spawn) and only players of that level within 16
+/// blocks hear it, so nobody in the lobby would.
 pub fn sound_command(name: &str, sound: &str) -> String {
     format!("execute at {name} run playsound {sound} master {name}")
 }
@@ -546,7 +568,7 @@ fn extra(inner: &str, color: &str) -> String {
 }
 
 /// The goal as the value tile shows it, with the keys of the original's lang (`bingo.game.line_count_3`, up to 9).
-fn goal_value_component(goal: Goal) -> String {
+fn goal_value_component(goal: Goal, full_card: bool) -> String {
     let counted = |n: u32, one: &str, many: &str, key: &str, generic: &str| {
         if n == 1 {
             translated(&format!("{key}_1"), one, &[], None)
@@ -558,8 +580,8 @@ fn goal_value_component(goal: Goal) -> String {
     };
     match goal {
         // `BingoGoal.format`: 25 items or 11 lines or more is the full card.
-        Goal::Items(n) if n >= MAX_ITEMS => line_component(&Line::new("bingo.goal.full_card", "Full Card", &[]), None),
-        Goal::Lines(n) if n >= MAX_LINES => line_component(&Line::new("bingo.goal.full_card", "Full Card", &[]), None),
+        Goal::Items(n) if full_card && n >= MAX_ITEMS => line_component(&Line::new("bingo.goal.full_card", "Full Card", &[]), None),
+        Goal::Lines(n) if full_card && n >= MAX_LINES => line_component(&Line::new("bingo.goal.full_card", "Full Card", &[]), None),
         Goal::Lines(n) => counted(n, "1 line", "lines", "bingo.game.line_count", "%s lines"),
         Goal::Items(n) => counted(n, "1 item", "items", "bingo.game.item_count", "%s items"),
         Goal::FullCard => line_component(&Line::new("bingo.goal.full_card", "Full Card", &[]), None),
@@ -588,7 +610,10 @@ fn tile_label(tile: Tile, state: &PanelState, ink: &str) -> String {
         Tile::BestTime => translated(
             "bingo.stats.best_time",
             "Best time: %s",
-            &[translated("bingo.stats.best_time.not_set", "[Not Set]", &[], Some("gray"))],
+            &[match state.best_time_ms {
+                Some(millis) => colored(&texts::clock_text(millis), "green"),
+                None => translated("bingo.stats.best_time.not_set", "[Not Set]", &[], Some("gray")),
+            }],
             Some(TEXT_HEADER),
         ),
         Tile::Players => translated(
@@ -599,7 +624,7 @@ fn tile_label(tile: Tile, state: &PanelState, ink: &str) -> String {
         ),
         Tile::GoalFewer | Tile::TimeFewer | Tile::TeamsFewer => extra(&quoted("-", true), "black"),
         Tile::GoalMore | Tile::TimeMore | Tile::TeamsMore => extra(&quoted("+", true), "black"),
-        Tile::GoalValue => goal_value_component(state.goal),
+        Tile::GoalValue => goal_value_component(state.goal, !state.replace_goals),
         Tile::TimeValue => line_component(&texts::lobby_panel_time_value(state.time_limit), None),
         Tile::Teams => team_count_component(state.teams),
         Tile::Mode(mode) => plain(texts::lobby_panel_mode(mode)),
@@ -615,6 +640,8 @@ fn tile_label(tile: Tile, state: &PanelState, ink: &str) -> String {
         Tile::Difficulty(index) => plain(texts::lobby_panel_difficulty_name(index)),
         Tile::Customize => plain(texts::lobby_panel_customize()),
         Tile::AutoShuffle => plain(texts::lobby_panel_auto_shuffle_label()),
+        // Hidden while the auto shuffle is on (`Teams.kt`: an empty text, so the tile's block is air too).
+        Tile::Shuffle if state.auto_shuffle => quoted("", true),
         Tile::Shuffle => plain(texts::lobby_panel_shuffle_now()),
         Tile::Reroll => plain(texts::lobby_panel_reroll_card()),
         Tile::Start => extra(&translated("bingo.options.start", "START", &[], None), ink),
@@ -653,6 +680,7 @@ fn tile_displays(def: &Def, state: &PanelState) -> Vec<Display> {
         Style::Toggle | Style::Mode(_) => ("minecraft:gray_concrete", 14),
         Style::Button { sky, .. } => ("minecraft:gray_concrete", sky),
     };
+    let block = if def.tile == Tile::Shuffle && state.auto_shuffle { "minecraft:air" } else { block };
     let ink = if on { "black" } else { "gray" };
     let text = |x: f64, y: i32, z: f64, scale: f64, line_width: i32, shadow: bool, text: String| Display::Text {
         pos: [x, blocks(1700 + y), z],

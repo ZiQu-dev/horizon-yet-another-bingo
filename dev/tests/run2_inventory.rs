@@ -155,6 +155,8 @@ fn panel_state(session: &Session) -> PanelState {
         hidden_items: rules.hidden_consume.hidden_items,
         consume_items: rules.hidden_consume.consume_items,
         players: 1,
+        best_time_ms: None,
+        replace_goals: false,
         max_players: 8,
     }
 }
