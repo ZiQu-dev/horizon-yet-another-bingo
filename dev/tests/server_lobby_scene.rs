@@ -390,6 +390,8 @@ fn the_live_tiles_show_the_rules() {
         consume_items: false,
         players: 2,
         max_players: 8,
+        replace_goals: false,
+        best_time_ms: None,
     };
     let commands = tile_commands(&state);
     let label = |tag: &str| of_tile(&commands, tag).last().unwrap().to_string();
