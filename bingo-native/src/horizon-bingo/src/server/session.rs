@@ -2556,6 +2556,9 @@ impl Session {
                 Event::Ended { winner } => self.announce_end(host, winner),
                 Event::Reset => self.reset_round(host),
                 Event::Resumed => {
+                    // `GameResumeService`: an empty card display to everyone, which clears the clients' game over state
+                    // and closes an open end screen.
+                    send_all(host, wire::card_reset());
                     self.resume_modes(host);
                     send_all(host, self.game_status());
                     self.dismiss_ready_screen(host);

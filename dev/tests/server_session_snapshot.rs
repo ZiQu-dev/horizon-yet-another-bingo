@@ -633,7 +633,11 @@ fn a_resumed_game_is_saved_again_and_keeps_its_elapsed_time() {
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "end"), "Stopped the game!");
     assert_eq!(saved(&host).unwrap()["phase"], "Postgame");
 
+    host.take();
     assert_eq!(run(&mut session, &mut host, Some(ALICE), "resume"), "The game continues.");
+    // Every client's end screen is cleared.
+    let cleared: Vec<u128> = host.take().iter().filter(|sent| sent.path == "card_reset").map(|sent| sent.player).collect();
+    assert_eq!(cleared, [ALICE, BOB]);
     let resumed = saved(&host).expect("a resumed game is saved");
     assert_eq!(resumed["phase"], "Playing");
     assert_eq!(resumed["elapsedTicks"], json!(25));
