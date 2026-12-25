@@ -203,6 +203,8 @@ pub struct Session {
     reply: Option<Line>,
     /// Whether the events being dispatched come from the start itself (see `countdown_titles`).
     countdown_first: bool,
+    /// The advancement and death messages, hidden outside a round (see `lobby_messages`).
+    lobby_messages: super::lobby_messages::LobbyMessages,
     /// The players held still by the countdown's effects (`lobby_scene::freeze_commands`) and not yet released. One who
     /// is offline when the others are released is released on their return.
     frozen: BTreeSet<u128>,
@@ -325,6 +327,7 @@ impl Session {
             await_rejoin: false,
             reply: None,
             countdown_first: false,
+            lobby_messages: Default::default(),
             frozen: BTreeSet::new(),
             captures: Captures::default(),
             advancement_icons: BTreeMap::new(),
@@ -1536,6 +1539,9 @@ impl Session {
     fn tick_game(&mut self, host: &mut dyn ServerHost) {
         self.ensure_loaded(host);
         self.learn_advancement_icons(host);
+        // Hidden in the lobby and the countdown, back once the game is played (`GameRuleController`).
+        let in_round = self.game.status() == GameStatus::Playing;
+        self.lobby_messages.sync(host, in_round);
         self.ticks += 1;
         if self.game.status() != GameStatus::Pregame {
             // `resetWhenEveryoneDisconnects` (the original's `ResetOnLeaveController`): an ended game that nobody is in goes

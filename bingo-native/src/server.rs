@@ -462,6 +462,14 @@ impl ServerHost for ServerAdapter<'_> {
         }
     }
 
+    fn game_rule_bool(&self, rule: &str) -> Option<bool> {
+        // The server-wide store (`GameRules`), the same one the level's setter writes.
+        match self.host.game_rule(rule) {
+            Ok(mod_api::GameRuleValue::Bool(value)) => Some(value),
+            _ => None,
+        }
+    }
+
     fn world_port(&mut self) -> Option<&mut dyn WorldPort> {
         Some(self)
     }

@@ -38,6 +38,10 @@ pub trait ServerHost {
     fn set_game_rule(&mut self, rule: &str, value: bool) {
         self.command(&format!("gamerule {rule} {value}"));
     }
+    /// The value of a boolean game rule, or `None` when the host cannot read it (the default).
+    fn game_rule_bool(&self, _rule: &str) -> Option<bool> {
+        None
+    }
     /// Runs a console command now and returns its result (vanilla's count for `clear ... 0`, a success count for others),
     /// or `None` when the host cannot read it. Unlike `command`, this is not queued. The default is `None`; the Horizon
     /// adapter answers from `run_command_with_output` (Horizon 918dc1f01d and later), and a host without it gets `None`,
