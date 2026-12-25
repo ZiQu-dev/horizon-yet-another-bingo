@@ -1,7 +1,8 @@
 //! The lobby world: the original's saved world "Bingo Lobby", unpacked by `tools/prepare_assets.py` into
 //! `<assets>/lobby_world/` (its level.dat, the `bingo` datapack and the lobby dimension's regions). The BINGO! button
 //! makes `saves/<folder>` from it when there is no such save, so Horizon can then be asked to open it. A dedicated
-//! server's world gets the lobby's parts it does not have yet (`install_into_world`).
+//! server's world gets the lobby's parts it does not have yet only when an operator turns Lobby Mode on
+//! (`turn_on_lobby_mode`). `is_lobby_world` says whether a save is a lobby world.
 use crate::title_button::lobby_folder_ok;
 use std::fs;
 use std::path::Path;
@@ -14,6 +15,61 @@ const DATAPACK_DIR: &str = "datapacks/bingo";
 /// level named `bingo:lobby`, and a datapack dimension of that id would refuse it (`ReservedId`). The dimension type and
 /// the biome stay: the saved chunks use them.
 const LOBBY_DIMENSION_IN_DATAPACK: &str = "data/bingo/dimension/lobby.json";
+
+/// The file that says a world was made a lobby world on purpose: by the BINGO! button's install or by `/bingo lobby
+/// confirm`. Earlier builds of this port copied the lobby's two folders into every world they opened, so the folders alone
+/// do not tell a lobby world from an ordinary one.
+const LOBBY_MARKER: &str = "horizon-mod-data/bingo/lobby-mode";
+/// The name in the template's `level.dat`. A save keeps it, so it tells a save the BINGO! button made before the marker
+/// existed.
+const TEMPLATE_LEVEL_NAME: &str = "\u{a7}a[BINGO]\u{a7}f New World";
+/// The most bytes of `level.dat` that are read, packed and unpacked.
+const LEVEL_DAT_MAX: u64 = 4 << 20;
+const LEVEL_DAT_UNPACKED_MAX: usize = 32 << 20;
+
+/// Whether the save `world` is a lobby world, whose vanilla dimensions a game may reset. True only when it holds the
+/// lobby's dimension and its datapack, as folders of its own, and was made a lobby world on purpose: the marker file, or
+/// the template's name in `level.dat`. Anything missing, unreadable or linked is false. Nothing is written.
+pub fn is_lobby_world(world: &Path) -> bool {
+    let is_folder = |part: &str| fs::symlink_metadata(world.join(part)).is_ok_and(|meta| meta.is_dir());
+    if !is_folder(DIMENSION_DIR) || !is_folder(DATAPACK_DIR) {
+        return false;
+    }
+    let marked = fs::symlink_metadata(world.join(LOBBY_MARKER)).is_ok_and(|meta| meta.is_file());
+    marked || level_name(world).as_deref() == Some(TEMPLATE_LEVEL_NAME)
+}
+
+/// The `LevelName` in a save's `level.dat`.
+fn level_name(world: &Path) -> Option<String> {
+    let file = world.join("level.dat");
+    if fs::metadata(&file).ok()?.len() > LEVEL_DAT_MAX {
+        return None;
+    }
+    let data = crate::inflate::gunzip(&fs::read(&file).ok()?, LEVEL_DAT_UNPACKED_MAX)?;
+    // A string tag: its type, the length of its name, the name, then the length of the value and the value.
+    let tag = b"\x08\x00\x09LevelName";
+    let at = data.windows(tag.len()).position(|window| window == tag)? + tag.len();
+    let length = usize::from(u16::from_be_bytes([*data.get(at)?, *data.get(at + 1)?]));
+    String::from_utf8(data.get(at + 2..at + 2 + length)?.to_vec()).ok()
+}
+
+/// Makes the save `world` a lobby world (`/bingo lobby confirm`): the lobby's parts it lacks are copied, then the marker is
+/// written. The marker comes last, so a failure on the way leaves an ordinary world. It applies at the next server start.
+pub fn turn_on_lobby_mode(template: &Path, world: &Path) -> Result<WorldParts, String> {
+    let parts = install_into_world(template, world)?;
+    if parts.dimension == Part::Missing || parts.datapack == Part::Missing {
+        return Err(format!("{}: the lobby world is not in the mod's assets", template.display()));
+    }
+    write_marker(world)?;
+    Ok(parts)
+}
+
+fn write_marker(world: &Path) -> Result<(), String> {
+    let marker = world.join(LOBBY_MARKER);
+    let folder = marker.parent().unwrap_or(world);
+    fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    fs::write(&marker, "This world is in Lobby Mode: each game resets it.\n").map_err(|e| format!("{}: {e}", marker.display()))
+}
 
 /// What `install` did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +120,10 @@ pub fn install(template: &Path, saves: &Path, folder: &str) -> Result<Install, S
         return Ok(Install::NoTemplate);
     }
     fs::create_dir_all(saves).map_err(|e| format!("{}: {e}", saves.display()))?;
-    copy_part(template, &target, |save| remove_file_if_present(&save.join(LOBBY_DIMENSION_IN_SAVE)))?;
+    copy_part(template, &target, |save| {
+        remove_file_if_present(&save.join(LOBBY_DIMENSION_IN_SAVE))?;
+        write_marker(save)
+    })?;
     Ok(Install::Created)
 }
 

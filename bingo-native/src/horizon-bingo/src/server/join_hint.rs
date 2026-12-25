@@ -2,8 +2,7 @@
 //! dialog when the client can show one, else the same lines in chat, then a link that hides the hint for good.
 //!
 //! A dedicated server's operator is pointed to Lobby Mode; a single player's operator to the title screen's Bingo
-//! button. The port has no Lobby Mode, so the original's guard on it never holds, and the "Activate Lobby Mode" button
-//! runs `/bingo lobby`, which the port does not have yet.
+//! button. Nobody gets the hint in a world that is in Lobby Mode (`Session::wants_lobby_prompt`).
 //!
 //! The English is the original's `en_us` text under the same `bingo.installed.*` keys. A piece is sent as a translatable
 //! component (its English as the fallback), so a client that has the translation shows it.

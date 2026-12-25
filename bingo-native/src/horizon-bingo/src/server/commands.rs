@@ -84,6 +84,10 @@ pub enum Command {
     Coords(Option<String>),
     /// `coords list`: the team's saved coordinates.
     CoordsList,
+    /// `lobby`: the warnings before Lobby Mode; in a lobby world, back to the lobby as `reset`.
+    Lobby,
+    /// `lobby confirm`: turns Lobby Mode on for a dedicated server's world.
+    LobbyConfirm,
 }
 
 /// The answer to the end-of-round vote: play another round, keep playing, or return to the lobby.
@@ -94,7 +98,7 @@ pub enum VoteChoice {
     ReturnToLobby,
 }
 
-const USAGE: &str = "start [ignore_warnings] | end | reset | defaults | shuffleteams <n> | join <team> | spectator | ready [cancel] | timelimit <minutes|off> | card | status | goal lines <n>|items <n>|full_card | mode standard|inventory|lockout|hidden_items on|off|consume_items on|off | endwhen never|first_win|all_win|teams_win <n> | pvp on|off | keepinventory on|off | elytra on|off | nightvision on|off | unlockrecipes on|off | spawndistance <chunks> | playto cards <n>|infinite|replace_goals | stalemate end_game|reroll_card|do_nothing | options | vote next|keep|lobby | resume | stats [player] | difficulty easy|medium|hard|extreme|impossible | difficulty <S> <A> <B> <C> <D> | reroll | teams <n> | autoshuffle on|off | objectives on|off | menu | kit | kit add <item> [count] | kit remove <item> | kit clear | book | prefs <setting> [on|off] | coords [list|<message>]";
+const USAGE: &str = "start [ignore_warnings] | end | reset | defaults | shuffleteams <n> | join <team> | spectator | ready [cancel] | timelimit <minutes|off> | card | status | goal lines <n>|items <n>|full_card | mode standard|inventory|lockout|hidden_items on|off|consume_items on|off | endwhen never|first_win|all_win|teams_win <n> | pvp on|off | keepinventory on|off | elytra on|off | nightvision on|off | unlockrecipes on|off | spawndistance <chunks> | playto cards <n>|infinite|replace_goals | stalemate end_game|reroll_card|do_nothing | options | vote next|keep|lobby | resume | stats [player] | difficulty easy|medium|hard|extreme|impossible | difficulty <S> <A> <B> <C> <D> | reroll | teams <n> | autoshuffle on|off | objectives on|off | menu | kit | kit add <item> [count] | kit remove <item> | kit clear | book | prefs <setting> [on|off] | coords [list|<message>] | lobby [confirm]";
 
 /// The original's `integer("chunks", min = 0)` is a Brigadier integer, so the top is `Int.MAX_VALUE`.
 /// `BingoGoal.MAX_LINES` of the original.
@@ -187,6 +191,11 @@ pub fn parse(line: &str) -> Result<Command, String> {
         "prefs" => parse_prefs(&args),
         "options" => no_args(name, &args, Command::Options),
         "resume" => no_args(name, &args, Command::Resume),
+        "lobby" => match args.as_slice() {
+            [] => Ok(Command::Lobby),
+            [option] if option.eq_ignore_ascii_case("confirm") => Ok(Command::LobbyConfirm),
+            _ => Err("Usage: lobby [confirm]".to_string()),
+        },
         "start" => match args.as_slice() {
             [] => Ok(Command::Start { ignore_warnings: false }),
             [option] if option.eq_ignore_ascii_case("ignore_warnings") => Ok(Command::Start { ignore_warnings: true }),
@@ -329,6 +338,8 @@ pub fn requires_op(command: &Command) -> bool {
         | Command::TeamCount(_)
         | Command::Resume
         | Command::StatsOf(_)
+        | Command::Lobby
+        | Command::LobbyConfirm
         | Command::JoinPlayer(..) => true,
         Command::Kit(command) => command.changes(),
         Command::Help

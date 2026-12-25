@@ -176,6 +176,15 @@ pub trait ServerHost {
     fn player_block(&self, _player: u128) -> Option<([i32; 3], String)> {
         None
     }
+    /// Whether this is a dedicated server, whose operator may turn Lobby Mode on (`/bingo lobby`). The default is no.
+    fn is_dedicated_server(&self) -> bool {
+        false
+    }
+    /// Turns Lobby Mode on for this world (`/bingo lobby confirm`, after its warnings) and asks the server to stop, so it
+    /// begins with the next start. False when it could not be turned on; nothing then changes. The default cannot.
+    fn turn_on_lobby_mode(&mut self) -> bool {
+        false
+    }
     /// The world's control for the lobby flow (the lobby level, the vanilla reset, the players' moves). `None` when the
     /// host has none: a game then starts at once, without the lobby. The default is `None`.
     fn world_port(&mut self) -> Option<&mut dyn WorldPort> {

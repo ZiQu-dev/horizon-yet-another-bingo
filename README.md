@@ -265,7 +265,28 @@ Set them in the game's environment. None is needed to play.
 - `BINGO_H0_DUMP`: a folder to write the first three payloads of each server channel as hex, to `<channel>.<n>.hex`.
   The name `H0` is the internal name of the debug hook. Off unless set; it writes files, so use a scratch folder.
 
+## Lobby Mode: which worlds a game may reset
+
+- **Ordinary worlds are never reset.** In a world that is not a lobby world (a survival world, or a server's own), a game
+  is played where the players are: `bingo start` gives the card, the scoring and a sidebar for the players on a team, and
+  `bingo end` ends it. No world is reset, nobody is moved, no inventory, ender chest, experience, effect or advancement is
+  cleared, and no game mode or game rule changes. The lobby's files are not copied into the world. What needs the lobby
+  (`reset`, `ready`, votes, `resume`, `pvp`, `keepinventory`, `nightvision`, `unlockrecipes`, `spawndistance`, consume
+  items) answers that it works only in Lobby Mode.
+- **A lobby world is one made for bingo.** Each game **erases its Overworld, Nether and End**, and the players' inventories
+  and progress. There are two ways to get one: the title screen's BINGO! button (single player, `saves/bingo`), or
+  `bingo lobby` and then, within 5 minutes, `bingo lobby confirm` by an operator of a dedicated server. The second copies
+  the lobby into that server's world and stops the server; start it again to begin.
+- **How it is decided.** Once at each server start, from the save: it must hold `dimensions/bingo/lobby` and
+  `datapacks/bingo`, and either the marker `horizon-mod-data/bingo/lobby-mode` or the lobby template's name in `level.dat`.
+  Anything missing or unreadable means an ordinary world. The folders alone are not enough, because earlier builds of this
+  port copied them into every world they opened. A dedicated server that already used the lobby needs `bingo lobby` and
+  `bingo lobby confirm` once.
+- To turn Lobby Mode off for a world, stop the server and remove `dimensions/bingo/lobby` from the world.
+
 ## The lobby and starting a game
+
+This section is about lobby worlds only.
 
 - The lobby is the runtime level `bingo:lobby`. The server opens it when it starts, from the lobby world in the
   world's folder (see Server). It is not a datapack dimension.
@@ -281,13 +302,13 @@ The bundle's server half (`bingo-native/src/server.rs`, with `bingo-native/src/h
 the mod is installed: install the same bundle on the server.
 
 - **Item names.** The server needs `item_names.txt` in the mod's assets folder, `<game dir>/horizon-mod-data/bingo/assets/`, or in the folder named by `BINGO_ASSETS`. `tools/prepare_assets.py` writes it from your own copy of the original mod jar (Install, step 2). Without it the server still runs, but cards have no item icons. The server log then gets one WARNING line, at the first tick, with the path it searched, and `bingo status` and `bingo start` add a note saying so.
-- **Lobby files.** On each server start, the lobby's dimension (`dimensions/bingo/lobby`) and its datapack (`datapacks/bingo`, without the lobby's dimension file) are copied from the mod's assets into the world, for the parts the world lacks. Nothing that exists is overwritten. The assets folder is `BINGO_ASSETS`, else `horizon-mod-data/bingo/assets` in the instance folder. The datapack applies after one restart of the server. Run `tools/prepare_assets.py` first (Install, step 2), or the lobby is empty.
+- **Lobby files.** `bingo lobby confirm` copies the lobby's dimension (`dimensions/bingo/lobby`) and its datapack (`datapacks/bingo`, without the lobby's dimension file) from the mod's assets into the world, for the parts the world lacks. Nothing that exists is overwritten, and nothing is copied at a server start. The assets folder is `BINGO_ASSETS`, else `horizon-mod-data/bingo/assets` in the instance folder. Run `tools/prepare_assets.py` first (Install, step 2).
 - **Launcher.** Launcher version 0.2.6x or newer.
 - **Clients.** The original Fabric mod 2.15.1 clients work too: a real Fabric client with the original mod joined this server and played a full game (card with icons, score messages, end screen) in a live test.
-- **Commands.** Players and the console type `bingo <command>`. `join <team>`, `ready` and `spectator` also work without `bingo`. Commands that change a game need operator level 2: `start`, `end`, `reset`, `shuffleteams`, `ready cancel`, `timelimit`, `goal`, `mode`, `endwhen`, `pvp`, `keepinventory`, `elytra`, `nightvision`, `spawndistance`, `playto`, `stalemate` and `resume`. `bingo help` lists the usages:
+- **Commands.** Players and the console type `bingo <command>`. `join <team>`, `ready` and `spectator` also work without `bingo`. Commands that change a game need operator level 2: `start`, `end`, `reset`, `shuffleteams`, `ready cancel`, `timelimit`, `goal`, `mode`, `endwhen`, `pvp`, `keepinventory`, `elytra`, `nightvision`, `spawndistance`, `playto`, `stalemate`, `resume` and `lobby`. `bingo help` lists the usages:
 
   ```
-  start [ignore_warnings] | end | reset | shuffleteams <n> | join <team> | spectator | ready [cancel] | timelimit <minutes|off> | card | status | goal lines <n>|items <n>|full_card | mode standard|inventory|lockout|hidden_items on|off|consume_items on|off | endwhen never|first_win|all_win|teams_win <n> | pvp on|off | keepinventory on|off | elytra on|off | nightvision on|off | spawndistance <chunks> | playto cards <n>|infinite|replace_goals | stalemate end_game|reroll_card|do_nothing | options | vote next|keep|lobby | resume | stats [player] | difficulty easy|medium|hard|extreme|impossible | difficulty <S> <A> <B> <C> <D> | reroll | teams <n> | autoshuffle on|off | objectives on|off | menu | kit | kit add <item> [count] | kit remove <item> | kit clear
+  start [ignore_warnings] | end | reset | shuffleteams <n> | join <team> | spectator | ready [cancel] | timelimit <minutes|off> | card | status | goal lines <n>|items <n>|full_card | mode standard|inventory|lockout|hidden_items on|off|consume_items on|off | endwhen never|first_win|all_win|teams_win <n> | pvp on|off | keepinventory on|off | elytra on|off | nightvision on|off | spawndistance <chunks> | playto cards <n>|infinite|replace_goals | stalemate end_game|reroll_card|do_nothing | options | vote next|keep|lobby | resume | stats [player] | difficulty easy|medium|hard|extreme|impossible | difficulty <S> <A> <B> <C> <D> | reroll | teams <n> | autoshuffle on|off | objectives on|off | menu | kit | kit add <item> [count] | kit remove <item> | kit clear | lobby [confirm]
   ```
 
 - **Votes.** When a game ends (Postgame), `bingo vote next|keep|lobby` votes. A plain chat line `vote next`, `vote keep` or `vote lobby` (no `bingo`, any letter case) is the same vote and is not shown to the other players. The vote is carried out once every online player who plays has voted.

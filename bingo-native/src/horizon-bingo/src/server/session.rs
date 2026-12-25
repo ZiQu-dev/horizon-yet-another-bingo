@@ -93,6 +93,10 @@ pub struct SessionOptions {
     pub rules: Options,
     /// Seconds a resumed game is extended by when its time limit has run out (`extendRoundTimeLimitByMinutes`, 15 min).
     pub extend_secs: i32,
+    /// Whether the world is a lobby world (`lobby_mode`, the original's `state.isLobbyMode`). Off, a game is played where
+    /// the players are: no world is reset, nobody is moved, and nothing of theirs is cleared. The default is on, for the
+    /// tests of the lobby's game; the Horizon adapter always says it, and says off unless it is sure.
+    pub lobby_mode: bool,
 }
 
 impl Default for SessionOptions {
@@ -104,6 +108,7 @@ impl Default for SessionOptions {
             spread: None,
             rules: Options::default(),
             extend_secs: 15 * 60,
+            lobby_mode: true,
         }
     }
 }
@@ -250,6 +255,10 @@ pub struct Session {
     missing_teams_notified: Option<u64>,
     /// The tick each team's score last changed at, for the tie announcement (the original's `scoreUpdatedAt`).
     score_updated: BTreeMap<String, u64>,
+    /// Outside Lobby Mode nobody's inventory is cleared, so what the players already hold is scored on the first tick of play.
+    score_held: bool,
+    /// `/bingo lobby`'s warnings.
+    lobby_prompt: super::lobby_mode::LobbyPrompt,
 }
 
 mod round;
@@ -352,8 +361,15 @@ impl Session {
             missed_start: BTreeSet::new(),
             score_updated: BTreeMap::new(),
             missing_teams_notified: None,
+            score_held: false,
+            lobby_prompt: Default::default(),
             options,
         }
+    }
+
+    /// Whether this world is in Lobby Mode (see [`SessionOptions::lobby_mode`]).
+    pub fn lobby_mode(&self) -> bool {
+        self.options.lobby_mode
     }
 
     /// Reads the saved options, the players' settings, the history and a game in progress, once, on the first call of
@@ -588,7 +604,7 @@ impl Session {
             self.restore_end(end);
         }
         let in_round = matches!(self.game.status(), GameStatus::Playing | GameStatus::Postgame);
-        if in_round {
+        if in_round && self.options.lobby_mode {
             // The players are in the game's worlds, so its end or reset takes them back to the lobby.
             self.world.restore_running();
         }
@@ -668,13 +684,18 @@ impl Session {
         host.write_file(GAME_STATE_FILE, "");
     }
 
-    /// A player joins. They get the game status. Before play they get the ready screen; during play they get the whole
-    /// current game as it is now: the teams, their tiles, the open card and each team's score.
     /// Whether the player turned the lobby prompt off (`bingo prefs hide_lobby_prompt true`).
     pub fn hides_lobby_prompt(&self, player: u128) -> bool {
         self.settings.get(&player).is_some_and(|settings| settings.hide_lobby_prompt)
     }
 
+    /// Whether a joining player gets the join hint: never in a lobby world (`LobbyModeController`), else as `join_hint::wanted`.
+    pub fn wants_lobby_prompt(&self, player: u128, operator: bool) -> bool {
+        !self.options.lobby_mode && super::join_hint::wanted(operator, self.hides_lobby_prompt(player))
+    }
+
+    /// A player joins. They get the game status. Before play they get the ready screen; during play they get the whole
+    /// current game as it is now: the teams, their tiles, the open card and each team's score.
     pub fn on_join(&mut self, host: &mut dyn ServerHost, player: &Player) {
         self.ensure_loaded(host);
         self.await_rejoin = false;
@@ -683,7 +704,7 @@ impl Session {
             // A player who left while the countdown held them still comes back free.
             self.thaw_player(host, player);
         }
-        if self.game.status() == GameStatus::Pregame {
+        if self.game.status() == GameStatus::Pregame && self.options.lobby_mode {
             // Before play the players wait in the lobby: a joiner goes there now, or as soon as the lobby is open.
             self.lobby_wanted.insert(player.uuid);
             self.gather_in_lobby(host);
@@ -707,6 +728,8 @@ impl Session {
                 self.send_game_over(host, player.uuid, true);
                 self.send_vote_updates(host);
             }
+            // Outside Lobby Mode nobody is held or made to watch.
+            GameStatus::Starting if !self.options.lobby_mode => {}
             GameStatus::Starting => {
                 if self.teams.team_of(player.uuid).is_some() {
                     let waited = (self.game.snapshot().countdown_ticks / 20) as i32;
@@ -745,6 +768,9 @@ impl Session {
     /// and were not moved yet, and outside a start anyone in a vanilla level. A move the engine refuses is tried again on
     /// the next tick (the player stays remembered).
     fn gather_in_lobby(&mut self, host: &mut dyn ServerHost) {
+        if !self.options.lobby_mode {
+            return;
+        }
         let starting = self.starting();
         let Some(port) = host.world_port() else {
             return;
@@ -763,6 +789,9 @@ impl Session {
     /// The players go back to the lobby: a game is reset, ended by a command, or the vote sends it back. Idempotent: the
     /// lobby flow does nothing when no start or game is running.
     fn send_to_lobby(&mut self, host: &mut dyn ServerHost) {
+        if !self.options.lobby_mode {
+            return;
+        }
         if let Some(port) = host.world_port() {
             self.world.return_to_lobby(port);
         }
@@ -1414,7 +1443,7 @@ impl Session {
                 // A player with none saved gets the defaults saved, as the original's `PlayerSettingsService` gives them.
                 let new_hud = self.hud.insert(player);
                 // The client answers a moment after it joins: after the game, one with the card HUD only watches.
-                if new_hud && self.game.status() == GameStatus::Postgame {
+                if new_hud && self.options.lobby_mode && self.game.status() == GameStatus::Postgame {
                     if let Some(found) = host.players().into_iter().find(|found| found.uuid == player) {
                         host.command(&format!("gamemode spectator {}", found.name));
                     }
@@ -1505,9 +1534,10 @@ impl Session {
     }
 
     /// Whether the players' actions are locked (`CountdownController.shouldPreventActions`): the lobby's start is loading
-    /// (the worlds reset) or the countdown runs. Use, attack and interact are then cancelled for everyone.
+    /// (the worlds reset) or the countdown runs. Use, attack and interact are then cancelled for everyone. Never outside Lobby
+    /// Mode.
     pub fn prevents_actions(&self) -> bool {
-        self.game.status() == GameStatus::Starting || self.starting()
+        self.options.lobby_mode && (self.game.status() == GameStatus::Starting || self.starting())
     }
 
     /// One server tick. Before play, the ready timer runs and starts the game when it ends. Otherwise the game moves
@@ -1522,6 +1552,9 @@ impl Session {
     /// The engine's `levels_reset` hook: the vanilla worlds are new, so the players go into the new overworld and the
     /// game begins. Ignored unless a start is waiting for the reset.
     pub fn levels_reset(&mut self, host: &mut dyn ServerHost) {
+        if !self.options.lobby_mode {
+            return;
+        }
         if let Some(port) = host.world_port() {
             self.world.levels_reset_done(port);
         }
@@ -1540,6 +1573,9 @@ impl Session {
 
     /// The lobby flow's part of a tick: a reset that does not come in time ends the start.
     fn tick_world(&mut self, host: &mut dyn ServerHost) {
+        if !self.options.lobby_mode {
+            return;
+        }
         let outcome = match host.world_port() {
             Some(port) => self.world.tick(port),
             None => None,
@@ -1570,8 +1606,20 @@ impl Session {
         self.learn_advancement_icons(host);
         // Hidden in the lobby and the countdown, back once the game is played (`GameRuleController`).
         let in_round = self.game.status() == GameStatus::Playing;
-        self.lobby_messages.sync(host, in_round);
+        if self.options.lobby_mode {
+            self.lobby_messages.sync(host, in_round);
+        } else if self.game.status() == GameStatus::Postgame {
+            // `GameService.end`: outside Lobby Mode the ended game goes straight back to PREGAME (an ended game restored from
+            // the save too). The players keep the end screen, and everything they have.
+            let events = self.game.reset();
+            self.dispatch(host, events);
+        }
         self.ticks += 1;
+        if std::mem::take(&mut self.score_held) && in_round {
+            for team in self.teams.teams() {
+                self.score_team(host, None, team);
+            }
+        }
         if self.game.status() != GameStatus::Pregame {
             // `resetWhenEveryoneDisconnects` (the original's `ResetOnLeaveController`): an ended game that nobody is in goes
             // back to the lobby after a few seconds. A game in progress is not reset: it stays as `game-state.json` has it
@@ -1640,7 +1688,9 @@ impl Session {
         }
         let card = self.rules.preview_card.then(|| new_card(self.seed, &self.card_pool(), self.rules.tier_counts));
         for uuid in viewers {
-            let packets = self.lobby_card_packets(&*host, &online, uuid, card.as_ref());
+            // `isViewingPreviewCard`: a player on no team sees the preview only in the lobby.
+            let shown = card.as_ref().filter(|_| self.options.lobby_mode || self.teams.team_of(uuid).is_some());
+            let packets = self.lobby_card_packets(&*host, &online, uuid, shown);
             let bytes: Vec<u8> = packets.iter().flat_map(|(_, payload)| payload.iter().copied()).collect();
             if self.lobby_cards.get(&uuid) == Some(&bytes) {
                 continue;
@@ -1710,10 +1760,10 @@ impl Session {
                         if self.teams.team_of(player.uuid).is_some() {
                             self.rules.night_vision
                         } else {
-                            NIGHT_VISION_IN_SPECTATOR
+                            NIGHT_VISION_IN_SPECTATOR && self.options.lobby_mode
                         }
                     }
-                    GameStatus::Postgame => NIGHT_VISION_IN_POSTGAME,
+                    GameStatus::Postgame => NIGHT_VISION_IN_POSTGAME && self.options.lobby_mode,
                     GameStatus::Pregame => false,
                 };
             let given = self.night_vision.contains(&player.uuid);
@@ -1728,8 +1778,10 @@ impl Session {
                     self.night_vision.insert(player.uuid);
                 }
             } else {
-                // Only an infinite one is taken (a potion's is the player's own).
-                if effect.map_or(given, |effect| effect == Some(-1)) {
+                // Only an infinite one is taken (a potion's is the player's own). Outside Lobby Mode an infinite one may be
+                // the player's own too, so there only what the mod gave is taken.
+                let ours = given || self.options.lobby_mode;
+                if ours && effect.map_or(given, |effect| effect == Some(-1)) {
                     host.command(&format!("effect clear {} night_vision", player.name));
                 }
                 self.night_vision.remove(&player.uuid);
@@ -1756,7 +1808,8 @@ impl Session {
                     self.has_card_hud(player.uuid),
                     won,
                     self.rules.preview_card,
-                );
+                )
+                .filter(|want| self.options.lobby_mode || *want != Want::Preview);
                 (player.uuid, player.name, want)
             })
             .collect();
@@ -1844,6 +1897,9 @@ impl Session {
     /// does after parsing. It does not load the saved files: a server tick does that before any call here.
     pub fn run(&mut self, host: &mut dyn ServerHost, player: Option<u128>, command: Command) -> String {
         self.reply = None;
+        if !self.options.lobby_mode && super::lobby_mode::needs_lobby(&command) {
+            return self.say(texts::needs_lobby_mode());
+        }
         match command {
             Command::Help => format!("Usage: bingo {}", commands::usage()),
             Command::Status => self.status_text(),
@@ -1975,7 +2031,37 @@ impl Session {
             Command::Prefs { setting, value } => self.prefs(host, player, setting, value),
             Command::Coords(message) => self.share_coords(host, player, message),
             Command::CoordsList => self.list_coords(host, player),
+            Command::Lobby => self.lobby_command(host, player),
+            Command::LobbyConfirm => self.lobby_confirm(host, player),
         }
+    }
+
+    /// `/bingo lobby` (`LobbyCommand.kt`): the warnings on a dedicated server that is not in Lobby Mode; in a lobby world,
+    /// back to the lobby as `reset`, during and after a game.
+    fn lobby_command(&mut self, host: &mut dyn ServerHost, player: Option<u128>) -> String {
+        if !self.options.lobby_mode {
+            if host.is_dedicated_server() {
+                return self.lobby_prompt.warn(host, player);
+            }
+            return self.say(texts::needs_lobby_mode());
+        }
+        if matches!(self.game.status(), GameStatus::Playing | GameStatus::Postgame) {
+            return self.run(host, player, Command::Reset);
+        }
+        String::new()
+    }
+
+    /// `/bingo lobby confirm`: with the warnings read in the last five minutes, Lobby Mode is turned on for this world and
+    /// the server stops. This session stays as it is: the mode is the next start's.
+    fn lobby_confirm(&mut self, host: &mut dyn ServerHost, player: Option<u128>) -> String {
+        if self.options.lobby_mode || !host.is_dedicated_server() {
+            return String::new();
+        }
+        if !self.lobby_prompt.accept(player, host.now_ms()) {
+            return self.say(super::lobby_mode::must_run());
+        }
+        let line = if host.turn_on_lobby_mode() { texts::lobby_restarting() } else { texts::lobby_not_turned_on() };
+        self.say(line)
     }
 
     /// The team a player may share coordinates for: on a team while the game is Playing or Postgame (the original's
@@ -2072,7 +2158,7 @@ impl Session {
         if !host.held_tagged(uuid, infobook::HELD_TAG).is_some_and(|count| count > 0) {
             return false;
         }
-        let snbt = infobook::item_snbt(&player.name, &self.book_pages(host, &player), self.rules.lobby_tutorial_book);
+        let snbt = infobook::item_snbt(&player.name, &self.book_pages(host, &player), self.rules.lobby_tutorial_book && self.options.lobby_mode);
         host.replace_held_tagged(uuid, infobook::HELD_TAG, &snbt)
     }
 
@@ -2088,7 +2174,7 @@ impl Session {
 
     /// `bingo book`: the tutorial book for the player. Only when the lobby does not give it (`lobby_tutorial_book` off).
     fn book_command(&mut self, host: &mut dyn ServerHost, player: Option<u128>) -> String {
-        if self.rules.lobby_tutorial_book {
+        if self.rules.lobby_tutorial_book && self.options.lobby_mode {
             return "bingo book is off: the lobby gives the tutorial book (lobby_tutorial_book is on).".to_string();
         }
         let Some(uuid) = player else {
@@ -2110,7 +2196,7 @@ impl Session {
         let settings = self.settings.get(&player.uuid).cloned().unwrap_or_default();
         let operator = host.is_operator(player.uuid);
         let hud = self.has_card_hud(player.uuid);
-        infobook::pages(&infobook::PageView { settings: &settings, operator, hud })
+        infobook::pages_in(&infobook::PageView { settings: &settings, operator, hud }, self.options.lobby_mode)
     }
 
     /// Gives one player the tutorial book, its pages written for their settings and operator rights. False when the host
@@ -2217,6 +2303,10 @@ impl Session {
     /// The lobby: the ready timer, which starts the game if the start rules hold when it ends. Everyone online gets the
     /// ready screen every 10 ticks.
     fn tick_lobby(&mut self, host: &mut dyn ServerHost) {
+        // No book, no ready timer: outside Lobby Mode only `/bingo start` starts a game.
+        if !self.options.lobby_mode {
+            return;
+        }
         let players = host.players();
         self.give_lobby_books(host, &players);
         let online: Vec<u128> = players.iter().map(|player| player.uuid).collect();
@@ -2249,7 +2339,7 @@ impl Session {
         let teams = match self.plan_start(&players, ignore_warnings || allow_spectators) {
             Ok(teams) => teams,
             Err(error) => {
-                if !(ignore_warnings || allow_spectators) {
+                if self.options.lobby_mode && !(ignore_warnings || allow_spectators) {
                     self.notify_missing_teams(host, &players);
                 }
                 return Err(error);
@@ -2267,6 +2357,9 @@ impl Session {
         self.ready.clear();
         // The worlds may take a while to reset: the lobby's countdown goes now.
         self.dismiss_ready_screen(host);
+        if !self.options.lobby_mode {
+            return self.begin_game(host);
+        }
         match host.world_port() {
             None => self.begin_game(host),
             Some(port) => {
@@ -2315,8 +2408,10 @@ impl Session {
     /// Delay versus world reset: the original also enters COUNTDOWN (and its 100 tick delay) after the loading state, so
     /// the delay already runs in the new world here, as there. The reset itself is the engine's, not a delay we count.
     fn begin_game(&mut self, host: &mut dyn ServerHost) -> Result<(), String> {
-        host.set_game_rule("pvp", self.rules.pvp);
-        host.set_game_rule("keep_inventory", self.rules.keep_inventory);
+        if self.options.lobby_mode {
+            host.set_game_rule("pvp", self.rules.pvp);
+            host.set_game_rule("keep_inventory", self.rules.keep_inventory);
+        }
         let players = host.players();
         self.add_teams_to_server(host, &players);
         let events = self.game.start().map_err(str::to_owned)?;
@@ -2442,6 +2537,10 @@ impl Session {
                 }
             }
         }
+        // `SpawnService`: outside Lobby Mode nobody is moved and no spawn point changes.
+        if !self.options.lobby_mode {
+            return;
+        }
         if self.options.spread.is_some() && self.rules.spawn_distance > 0 {
             self.spread_teams(host, players);
         }
@@ -2490,9 +2589,14 @@ impl Session {
             .flat_map(|key| self.teams.members(key))
             .filter(|uuid| !players.iter().any(|player| player.uuid == *uuid))
             .collect();
-        // The new day of the new round (`GameRuleController`: the overworld's time is 0 as play begins).
-        host.command("time set 0");
-        for player in &players {
+        if self.options.lobby_mode {
+            // The new day of the new round (`GameRuleController`: the overworld's time is 0 as play begins).
+            host.command("time set 0");
+        } else {
+            self.score_held = true;
+        }
+        let cleaned = if self.options.lobby_mode { players.as_slice() } else { &[] };
+        for player in cleaned {
             self.reset_player(host, player.uuid, &player.name);
             if self.teams.team_of(player.uuid).is_some() {
                 host.command(&format!("gamemode survival {}", player.name));
@@ -2578,6 +2682,9 @@ impl Session {
 
     /// The end screen's vote options to everyone online (Postgame): the primary button's text and the More list.
     fn send_vote_updates(&self, host: &mut dyn ServerHost) {
+        if !self.options.lobby_mode {
+            return;
+        }
         let players = host.players();
         let keep_playing = resume::description(self.resume_choice(), self.options.extend_secs);
         let online: Vec<u128> = players.iter().map(|player| player.uuid).collect();
@@ -2602,6 +2709,11 @@ impl Session {
 
     /// `ReadyController.onStateChange`: a packet with no timer running takes the ready line off every screen.
     fn dismiss_ready_screen(&self, host: &mut dyn ServerHost) {
+        // A client holds its player's actions while its ready packet says the countdown runs (`countdown_running`).
+        // Outside Lobby Mode nothing is locked, and no ready screen is up, so that packet is not sent.
+        if !self.options.lobby_mode && self.game.status() == GameStatus::Starting {
+            return;
+        }
         let (state, status) = match self.game.status() {
             GameStatus::Pregame => ("pregame", GameStatus::Pregame),
             GameStatus::Starting => ("countdown", GameStatus::Starting),
@@ -2613,6 +2725,9 @@ impl Session {
 
     /// The ready screen to everyone online, from the ready timer.
     fn send_ready_updates(&self, host: &mut dyn ServerHost) {
+        if !self.options.lobby_mode {
+            return;
+        }
         let players = host.players();
         let online: Vec<u128> = players.iter().map(|player| player.uuid).collect();
         for player in &players {
@@ -2643,7 +2758,11 @@ impl Session {
                     }
                 }
                 Event::Countdown { seconds } => {
-                    send_all(host, wire::countdown(seconds));
+                    for player in host.players() {
+                        if self.hears_game(player.uuid) {
+                            send(host, player.uuid, wire::countdown(seconds));
+                        }
+                    }
                     if seconds <= 0 {
                         self.thaw_players(host);
                     }
@@ -2665,9 +2784,18 @@ impl Session {
         }
     }
 
+    /// Who the countdown and the start's and the end's announcements are for: everyone in a lobby world, else the players
+    /// on a team.
+    fn hears_game(&self, player: u128) -> bool {
+        self.options.lobby_mode || self.teams.team_of(player).is_some()
+    }
+
     /// Holds every player on a team still for the countdown's `seconds` (the original rides them on invisible bats): slowness
     /// and jump boost at their top levels, queued as console commands.
     fn freeze_players(&mut self, host: &mut dyn ServerHost, seconds: i32) {
+        if !self.options.lobby_mode {
+            return;
+        }
         for player in host.players() {
             if self.teams.team_of(player.uuid).is_some() {
                 self.freeze_player(host, &player, seconds);
@@ -2708,7 +2836,7 @@ impl Session {
         if self.countdown_first {
             return;
         }
-        for player in host.players() {
+        for player in host.players().into_iter().filter(|player| self.hears_game(player.uuid)) {
             if seconds > 0 {
                 host.show_title(player.uuid, &texts::countdown_number(seconds), &texts::no_subtitle(), None);
             } else if seconds == 0 {
@@ -2746,6 +2874,10 @@ impl Session {
             self.postgame_mode(host, player.uuid, &player.name);
             self.send_game_over(host, player.uuid, false);
         }
+        if !self.options.lobby_mode {
+            // Outside Lobby Mode the elytra gear is taken back after a game (`elytraService.takeElytra`), and only it.
+            self.take_elytra_gear(host);
+        }
         self.send_vote_updates(host);
         // Postgame: everyone views every team's card, with nothing hidden and no outlines of other teams.
         for player in host.players() {
@@ -2761,8 +2893,9 @@ impl Session {
         let is_winner = winner.is_some() && self.teams.team_of(uuid) == winner.as_deref();
         let end = self.end_stats(Some(uuid));
         let extras = wire::EndExtras {
-            seed: Some(self.world_seed.unwrap_or(self.seed) as i64),
-            ready_vote_available: true,
+            // PORT-GAP: outside Lobby Mode the world's own seed is meant, which the mod API does not give.
+            seed: self.options.lobby_mode.then(|| self.world_seed.unwrap_or(self.seed) as i64),
+            ready_vote_available: self.options.lobby_mode,
             is_update,
             title: self.sidebar_end.as_ref().map(|end| (end.reason.key.to_owned(), end.reason.template.to_owned(), end.reason.args.clone())),
             subtitle: self.sidebar_end.as_ref().and_then(|end| end.message.as_ref()).map(|m| {
@@ -2799,7 +2932,9 @@ impl Session {
             host.tell_spans(player.uuid, &texts::end_rule_spans());
             host.tell_spans(player.uuid, &[Span::text("  "), reason.clone()]);
             host.tell_spans(player.uuid, &texts::end_duration_spans(&clock));
-            host.tell_spans(player.uuid, &texts::end_seed_spans(seed));
+            if self.options.lobby_mode {
+                host.tell_spans(player.uuid, &texts::end_seed_spans(seed));
+            }
             if ranked {
                 host.tell_spans(player.uuid, &[]);
                 for row in &ranking {
@@ -2826,14 +2961,20 @@ impl Session {
         for team in std::mem::take(&mut self.added_teams) {
             host.command(&format!("team remove {team}"));
         }
-        send_all(host, wire::game_reset());
-        send_all(host, wire::card_reset());
+        if self.options.lobby_mode {
+            send_all(host, wire::game_reset());
+            send_all(host, wire::card_reset());
+        } else {
+            // These two would close the end screen, which stays open outside Lobby Mode (`BingoMapController`).
+            self.dismiss_ready_screen(host);
+        }
         // `card_reset` leaves the cards on the client's HUD; showing no card takes the last round's one away, as the
         // original's new card list on entering PREGAME does (`BingoMapController`).
         send_all(host, wire::display_cards_all(&[]));
         // Back in PREGAME: everyone is reset and in adventure mode (`PlayerController.updateGameMode`). The lobby book
         // goes with the inventory, so it is given again.
-        for player in host.players() {
+        let cleaned = if self.options.lobby_mode { host.players() } else { Vec::new() };
+        for player in cleaned {
             self.reset_player(host, player.uuid, &player.name);
             self.books_given.remove(&player.uuid);
             host.command(&format!("gamemode adventure {}", player.name));
@@ -3302,7 +3443,7 @@ impl Session {
 
     /// Consume items: the items a team captured with this inventory are taken from the capturing player (`name`), one
     /// `clear` per square. Nothing when the mode is off, or in inventory mode (see `hidden_consume::consume_on_score`).
-    /// The server is always in lobby mode here, so that rule does not apply.
+    /// Outside Lobby Mode nothing is ever taken.
     fn queue_consume(&self, host: &mut dyn ServerHost, name: &str, held: &HashMap<String, u32>, items: &[String]) {
         if !self.rules.hidden_consume.consume_items {
             return;
@@ -3313,7 +3454,7 @@ impl Session {
             .collect();
         let inventory = self.rules.mode.inventory();
         for item in items {
-            for (taken, count) in hidden_consume::consume_on_score(&mut stacks, item, 1, self.rules.hidden_consume, inventory, true) {
+            for (taken, count) in hidden_consume::consume_on_score(&mut stacks, item, 1, self.rules.hidden_consume, inventory, self.options.lobby_mode) {
                 host.command(&format!("clear {name} {taken} {count}"));
             }
         }
@@ -3432,6 +3573,11 @@ impl Session {
         self.rules.sidebar.then(|| super::sidebar::rows(&self.sidebar_facts(online)))
     }
 
+    /// The colours of the teams with members, whose players see the sidebar outside Lobby Mode (`Shown::update_for_teams`).
+    pub fn sidebar_colors(&self) -> Vec<String> {
+        self.teams.teams().into_iter().filter_map(teams::preset).map(|preset| preset.color.to_ascii_lowercase()).collect()
+    }
+
     /// The teams that play, as the sidebar shows them, in preset order: names, colours, symbols, scores and finish times.
     fn sidebar_teams(&self, online: &[Player]) -> Vec<super::sidebar::Standing> {
         self.round_teams()
@@ -3478,7 +3624,8 @@ impl Session {
         };
         let teams = self.sidebar_teams(online);
         let (ready_up, countdown) = match phase {
-            Phase::Lobby => {
+            // Outside Lobby Mode there is no ready timer to tell of.
+            Phase::Lobby if self.options.lobby_mode => {
                 let online_ids: Vec<u128> = online.iter().map(|player| player.uuid).collect();
                 let (ready_up, countdown) = self.ready.sidebar_lines(&online_ids);
                 (ready_up, Some(countdown))
@@ -3725,8 +3872,10 @@ impl Session {
         }
         if status == GameStatus::Playing {
             // `PlayerController.updateGameMode` of a player who left the game.
-            let name = player_name(&*host, player);
-            host.command(&format!("gamemode spectator {name}"));
+            if self.options.lobby_mode {
+                let name = player_name(&*host, player);
+                host.command(&format!("gamemode spectator {name}"));
+            }
             self.send_round(host, player);
             self.save_playing(host);
         } else {
@@ -3766,6 +3915,9 @@ impl Session {
     /// starts a countdown that is not running when the start rules hold, and it is refused while none runs. An operator
     /// who takes their ready back clears everyone's.
     fn set_player_ready(&mut self, host: &mut dyn ServerHost, player: u128, ready: bool) -> Result<(), Line> {
+        if !self.options.lobby_mode {
+            return Err(texts::ready_not_running());
+        }
         let players = host.players();
         let chosen = self.teams.team_of(player).is_some() || self.teams.is_spectator(player);
         if !chosen && players.len() != 1 {
@@ -3951,6 +4103,8 @@ impl Session {
         match effect {
             Effect::Quiet => {}
             Effect::Sound { volume, pitch } => host.command(&reroll_spam::sound_command(&name, volume, pitch)),
+            // The spam summons primed TNT: never where it could break something of the players'.
+            Effect::Spam if !self.options.lobby_mode => {}
             Effect::Spam => {
                 for line in reroll_spam::spam_commands(&name, reroll_spam::random_unit) {
                     host.command(&line);
@@ -3987,19 +4141,15 @@ impl Session {
         change(&mut self.rules);
         self.save_options(host);
         let answer = self.options_text();
-        if before.pvp != self.rules.pvp {
+        if self.options.lobby_mode && before.pvp != self.rules.pvp {
             host.set_game_rule("pvp", self.rules.pvp);
         }
-        if before.keep_inventory != self.rules.keep_inventory {
+        if self.options.lobby_mode && before.keep_inventory != self.rules.keep_inventory {
             host.set_game_rule("keep_inventory", self.rules.keep_inventory);
         }
         // Turned off in play, the gear goes at once (`toggleElytra`).
-        if before.elytra && !self.rules.elytra {
-            for player in host.players() {
-                for tag in round::ELYTRA_GEAR {
-                    host.remove_tagged(player.uuid, tag);
-                }
-            }
+        if self.options.lobby_mode && before.elytra && !self.rules.elytra {
+            self.take_elytra_gear(host);
         }
         if before.end_when != self.rules.end_when || before.stalemate != self.rules.stalemate {
             self.check_goals(host);
@@ -4103,6 +4253,9 @@ impl Session {
         player: u128,
         choice: Option<VoteChoice>,
     ) -> Result<Option<String>, Line> {
+        if !self.options.lobby_mode {
+            return Err(texts::ready_not_running());
+        }
         if choice.is_some() && !self.post.running {
             self.post.running = true;
             self.post.elapsed_ms = 0;
