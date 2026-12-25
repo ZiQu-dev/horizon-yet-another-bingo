@@ -5,6 +5,7 @@
 //!
 //! The keys are `bingo.native.*`, so the original mod's own `bingo.*` keys keep their meaning.
 use super::options::{EndWhen, Goal};
+use super::teams;
 
 /// A line with a translation key: the English template and the arguments that fill its `%s` places.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +16,12 @@ pub struct Line {
     /// Per argument, the translation key a client shows in its place (an item's name), when the argument is one. The
     /// argument itself is the English of that key.
     pub arg_keys: Vec<Option<String>>,
+    /// The game clock in front of the line, as `GameMessageService.formatWithTime` writes it, when set.
+    pub elapsed_ms: Option<i64>,
+    /// The colour of the whole line (a vanilla formatting name in lower case), when set.
+    pub color: Option<String>,
+    /// Per argument, its colour (a vanilla formatting name in lower case), when it has one.
+    pub arg_colors: Vec<Option<String>>,
 }
 
 impl Line {
@@ -24,7 +31,30 @@ impl Line {
             template,
             args: args.iter().map(|arg| arg.to_string()).collect(),
             arg_keys: vec![None; args.len()],
+            elapsed_ms: None,
+            color: None,
+            arg_colors: vec![None; args.len()],
         }
+    }
+
+    /// Puts the game clock in front of the line.
+    pub fn timed(mut self, elapsed_ms: i64) -> Self {
+        self.elapsed_ms = Some(elapsed_ms);
+        self
+    }
+
+    /// Colours the whole line.
+    pub fn colored(mut self, color: &str) -> Self {
+        self.color = Some(color.to_owned());
+        self
+    }
+
+    /// Colours argument `index`.
+    pub fn with_arg_color(mut self, index: usize, color: &str) -> Self {
+        if let Some(slot) = self.arg_colors.get_mut(index) {
+            *slot = Some(color.to_owned());
+        }
+        self
     }
 
     /// Marks argument `index` as the translation `key` (its English is the argument).
@@ -35,7 +65,8 @@ impl Line {
         self
     }
 
-    /// The English line: each `%s` takes the next argument (left as `%s` when there is none), `%%` is `%`. An argument
+    /// The English line, without the game clock and the colours (a host that shows the line as text gets those from
+    /// the fields): each `%s` takes the next argument (left as `%s` when there is none), `%%` is `%`. An argument
     /// that is a translation key (an item's name) is in brackets, as the original's item names are.
     pub fn render(&self) -> String {
         let mut out = String::new();
@@ -68,6 +99,32 @@ impl Line {
         }
         out
     }
+}
+
+/// The game clock as the original writes it (`Duration.formatHHMMSS`): `h:mm:ss` from an hour on, else `m:ss`.
+pub fn elapsed_clock(millis: i64) -> String {
+    let total = millis.max(0) / 1000;
+    let (hours, minutes, seconds) = (total / 3600, total % 3600 / 60, total % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// A finder's name as `getSymbolText` shows it: the team's symbol before the name, when the team has more than one
+/// player. A one-player team shows its player's head there in the original; the head is not drawn here (PORT-GAP: the
+/// player profile is not built), so the name alone is shown.
+pub fn team_symbol_name(team: &str, name: &str, team_size: usize) -> String {
+    match teams::preset(team) {
+        Some(preset) if team_size != 1 => format!("{} {name}", preset.symbol),
+        _ => name.to_owned(),
+    }
+}
+
+/// The team's colour as a vanilla formatting name in lower case (`RED` is `red`), or `None` for an unknown team.
+pub fn team_color(team: &str) -> Option<String> {
+    teams::preset(team).map(|preset| preset.color.to_lowercase())
 }
 
 /// The boss bar's name (`BossBarController`): `Time Remaining: %s or %s`, the time left and the goal.

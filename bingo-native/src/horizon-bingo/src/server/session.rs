@@ -860,15 +860,17 @@ impl Session {
             self.send_score_to_all(host, &team);
         }
         for (by, item) in finds {
-            let finder = player_name(host, by);
-            let shown = texts::item_captured(&finder, short_name(&item), host.item_name_key(&item));
-            self.announce_item(host, &team, &shown, &texts::hidden_item_captured(&finder));
+            let finder = texts::team_symbol_name(&team, &player_name(host, by), self.teams.members(&team).len());
+            let shown = self.scoring_line(texts::item_captured(&finder, short_name(&item), host.item_name_key(&item)), &team, 0);
+            let hidden = self.scoring_line(texts::hidden_item_captured(&finder), &team, 0);
+            self.announce_item(host, &team, &shown, &hidden);
         }
         let lost_any = !lost.is_empty();
         self.send_lost(host, &team, lost.len());
         for item in lost_items {
-            let shown = texts::item_lost(team_name(&team), short_name(&item), host.item_name_key(&item));
-            self.announce_item(host, &team, &shown, &texts::hidden_item_lost(team_name(&team)));
+            let shown = self.scoring_line(texts::item_lost(team_name(&team), short_name(&item), host.item_name_key(&item)), &team, 0);
+            let hidden = self.scoring_line(texts::hidden_item_lost(team_name(&team)), &team, 0);
+            self.announce_item(host, &team, &shown, &hidden);
         }
         self.announce_lines(host, &team, &standing);
         self.check_goals(host);
@@ -927,6 +929,16 @@ impl Session {
         }
     }
 
+    /// A scoring line with the game clock in front, and `team`'s colour on its name, argument `name`, as
+    /// `GameMessageService` writes it (`formatWithTime`, and the team's text colour).
+    fn scoring_line(&self, line: texts::Line, team: &str, name: usize) -> texts::Line {
+        let line = line.timed(self.game.elapsed_ms());
+        match texts::team_color(team) {
+            Some(color) => line.with_arg_color(name, &color),
+            None => line,
+        }
+    }
+
     /// A chat line about an item of `team`, a find or a loss, for the players who keep `itemMessages` on (the default).
     /// With hidden items, a player on no team or on another team gets `hidden` instead (`createItemScoredMessage`). It is
     /// one broadcast when everyone gets `shown`.
@@ -976,7 +988,7 @@ impl Session {
             return;
         }
         let lines = texts::count_text(after.lines as u32, "line", "lines");
-        let line = texts::scored_line(team_name(team), &lines);
+        let line = self.scoring_line(texts::scored_line(team_name(team), &lines).colored("yellow"), team, 0);
         for player in host.players() {
             if self.wants_line_message(player.uuid, team) {
                 host.tell_line(player.uuid, &line);
@@ -3238,10 +3250,12 @@ impl Session {
         for (square, key) in &keys {
             let (label, label_key) = square_label(&squares[*square].objective, key, &*host);
             let (shown, hidden) = if claimed.contains(square) {
-                (texts::objective_captured(&name, &label), texts::hidden_item_captured(&name))
+                let finder = texts::team_symbol_name(team, &name, self.teams.members(team).len());
+                (texts::objective_captured(&finder, &label), texts::hidden_item_captured(&finder))
             } else {
                 (texts::item_lost(team_name(team), &label, String::new()), texts::hidden_item_lost(team_name(team)))
             };
+            let (shown, hidden) = (self.scoring_line(shown, team, 0), self.scoring_line(hidden, team, 0));
             let shown = match label_key {
                 Some(label_key) => shown.with_arg_key(1, label_key),
                 None => {
