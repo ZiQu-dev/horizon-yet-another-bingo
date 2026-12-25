@@ -257,7 +257,12 @@ impl ScreenController {
                     lang: &lang,
                     text_width: &width_of,
                 };
-                let cards = screen_cards::frame(&input, &scroll);
+                // `requestClose` runs the card's slide back to the HUD spot on the screen's own closing interpolation.
+                let cards = if state.closing {
+                    screen_cards::frame_leaving(&input, &scroll, state.interp.get(now))
+                } else {
+                    screen_cards::frame(&input, &scroll)
+                };
                 // Each card's draws and its label in paint order, then the scroll bar. The card sliding in from the HUD
                 // keeps its full alpha while its entrance runs: the original sets the shader colour only for the cards
                 // whose team is not `interpolateKey`. Every other card is faded.
