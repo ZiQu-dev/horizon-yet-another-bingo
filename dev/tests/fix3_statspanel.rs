@@ -97,3 +97,19 @@ fn assert_close(actual: [f64; 3], expected: [f64; 3]) {
         assert!((actual[axis] - expected[axis]).abs() < 1e-9, "axis {axis}: {actual:?} != {expected:?}");
     }
 }
+
+#[test]
+fn the_columns_use_the_originals_rule_and_the_bare_team_name() {
+    // `StatsLobbyController`: the divider is the escape \uD83E\uDF2D (U+1FB2D, a horizontal bar) 28 times, and the
+    // favourite team is `getName(teamNameKey = null)`: its bare name, not "Red Team".
+    let summary = stats_panel::Summary {
+        all: Default::default(),
+        monthly: Default::default(),
+        favorite: Some(("bingo_red".into(), 0.5)),
+        win_streak: 1,
+        best_streak: Some(3),
+    };
+    let commands = stats_panel::show_commands([0.0; 3], 0.0, "Alice", &summary).join("\n");
+    assert!(commands.contains(&"\u{1FB2D}".repeat(28)));
+    assert!(commands.contains("bingo.team.red") && !commands.contains("bingo.team.name"));
+}

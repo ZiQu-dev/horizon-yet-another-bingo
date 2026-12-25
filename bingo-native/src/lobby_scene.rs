@@ -124,7 +124,7 @@ fn standing_player(host: &dyn ServerHost) -> Option<u128> {
                     .entity()
                     .block_position(host)
                     .and_then(|pos| level.block(host, pos))
-                    .is_some_and(|block| host.block_key_id(block) == stats_panel::PLATE)
+                    .is_some_and(|block| block.id(host) == stats_panel::PLATE)
         })
         .map(|player| player.uuid())
 }
@@ -135,7 +135,7 @@ fn show_stats(host: &mut dyn ServerHost, uuid: u128, now: i64) {
         let view: &dyn ServerHost = &*host;
         let Some(name) = view.player(uuid).and_then(|player| player.name(view)) else { return };
         let Some((stand, yaw)) = armour_stand(view) else {
-            log("bingo: the lobby's stats panel could not be shown; no armor stand found");
+            super::log("bingo: the lobby's stats panel could not be shown; no armor stand found");
             return;
         };
         stats_panel::show_commands(stand, yaw, &name, &server::lobby_stats(uuid, now))
@@ -147,7 +147,7 @@ fn show_stats(host: &mut dyn ServerHost, uuid: u128, now: i64) {
 fn armour_stand(host: &dyn ServerHost) -> Option<([f64; 3], f32)> {
     let level = host.level(LOBBY_LEVEL)?;
     let stand = level.all_entities(host)?.into_iter().find(|entity| {
-        entity.kind(host).is_some_and(|kind| host.entity_type_key_id(kind) == "minecraft:armor_stand")
+        entity.kind(host).is_some_and(|kind| kind.id(host) == "minecraft:armor_stand")
     })?;
     Some((stand.position(host)?, stand.rotation(host)?[0]))
 }

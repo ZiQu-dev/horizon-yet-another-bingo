@@ -122,7 +122,7 @@ pub fn display_yaw(stand_yaw: f32) -> f32 {
     (-turn.sin().asin()).to_degrees() as f32
 }
 
-const DIVIDER: &str = "\u{1F32D}";
+const DIVIDER: &str = "\u{1FB2D}";
 const MARGIN: &str = "    ";
 
 fn plain(text: &str) -> String {
@@ -146,17 +146,17 @@ fn plain_row(key: &'static str, template: &'static str, value: &str) -> String {
     row(key, template, &[plain(&format!(": {value}"))])
 }
 
-/// The team's label as the favourite-team row shows it: the symbol and the team's name in its colour.
+/// The team's label as the favourite-team row shows it: the symbol and the team's bare name in its colour (`getName` with
+/// `teamNameKey = null`, so not `Red Team`).
 fn team_label(key: &str) -> Option<String> {
     let preset = teams::preset(key)?;
     let color = preset.color.to_ascii_lowercase();
     let bare = key.strip_prefix("bingo_").unwrap_or(key);
     let team_name = translated(&format!("bingo.team.{bare}"), preset.name, &[], None);
-    let full_name = translated("bingo.team.name", "%s Team", &[team_name], None);
     let symbol = plain(&format!("{} ", preset.symbol));
     Some(object(
         true,
-        &[("color", quoted(&color, true)), ("extra", format!("[{symbol},{full_name}]")), ("text", quoted("", true))],
+        &[("color", quoted(&color, true)), ("extra", format!("[{symbol},{team_name}]")), ("text", quoted("", true))],
     ))
 }
 
