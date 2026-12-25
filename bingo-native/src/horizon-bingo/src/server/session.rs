@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use super::card_gen::{self, generate_card, load_pool, replace_squares, Pool, Rng};
 use super::commands::{self, Command, VoteChoice};
 use super::difficulty;
+use super::feed::{self, Kind, Viewer};
 use super::game::{Event, Game, GameOptions, GameSnapshot};
 use super::hidden_consume::{self, CardMode, HeldStack, Sight, TileView};
 use super::infobook;
@@ -38,6 +39,7 @@ use super::types::{Card, Objective, Player, TeamProgress, CARD_SQUARES, FREE_SPA
 use super::wire;
 use crate::buf::{decode, encode};
 use crate::card_tile::{CardTile, TierLabel};
+use crate::card_tile_image::CardTileImage;
 use crate::update_card_tiles::CardTilesPacket;
 use crate::game::GameStatus;
 use crate::item::ItemStack;
@@ -118,6 +120,8 @@ pub struct Session {
     /// The reroll spam's counter (the primed TNT and the spam of the lobby panel's reroll).
     reroll_spam: RerollSpam,
     teams: Teams,
+    /// The message feed of the game (`state.gameMessages`), kept for the resends.
+    feed: super::feed::Feed,
     ready: ReadyTimer,
     /// The lobby flow of a start: the players out of the vanilla worlds, the reset, and the players into the new game.
     world: WorldReset,
@@ -287,6 +291,7 @@ impl Session {
             rng: Rng::new(seed),
             reroll_spam: RerollSpam::default(),
             teams: Teams::new(),
+            feed: super::feed::Feed::default(),
             ready: ReadyTimer::new(options.ready),
             world: WorldReset::new(),
             lobby_wanted: BTreeSet::new(),
@@ -669,6 +674,8 @@ impl Session {
             }
         }
         send(host, player.uuid, self.game_status());
+        // `GameMessageController`: the feed is sent to a player when their channel is registered, which a join is.
+        self.feed.request_resend(player.uuid);
         match self.game.status() {
             GameStatus::Pregame => self.send_ready_updates(host),
             GameStatus::Playing => {
@@ -841,13 +848,19 @@ impl Session {
         for (by, item) in finds {
             let finder = player_name(host, by);
             let shown = texts::item_captured(&finder, short_name(&item), host.item_name_key(&item));
-            self.announce_item(host, &team, &shown, &texts::hidden_item_captured(&finder));
+            let hidden = texts::hidden_item_captured(&finder);
+            self.announce_item(host, &team, &shown, &hidden);
+            let picture = (feed::item_image(&item, &|name: &str| host.item_numeric_id(name)), Vec::new());
+            self.feed_item(host, &team, false, picture, &shown, &hidden);
         }
         let lost_any = !lost.is_empty();
         self.send_lost(host, &team, lost.len());
         for item in lost_items {
             let shown = texts::item_lost(team_name(&team), short_name(&item), host.item_name_key(&item));
-            self.announce_item(host, &team, &shown, &texts::hidden_item_lost(team_name(&team)));
+            let hidden = texts::hidden_item_lost(team_name(&team));
+            self.announce_item(host, &team, &shown, &hidden);
+            let picture = (feed::item_image(&item, &|name: &str| host.item_numeric_id(name)), Vec::new());
+            self.feed_item(host, &team, true, picture, &shown, &hidden);
         }
         self.announce_lines(host, &team, &standing);
         self.check_goals(host);
@@ -894,9 +907,18 @@ impl Session {
 
     /// `card_completed` to the online members of each team of `completed` (`ScoreUpdateService.sendCardCompleted`),
     /// sent only while the game goes on.
-    fn send_card_completed(&self, host: &mut dyn ServerHost, completed: &[(String, bool)]) {
+    fn send_card_completed(&mut self, host: &mut dyn ServerHost, completed: &[(String, bool)], by_stalemate: &[String]) {
         if self.game.status() != GameStatus::Playing {
             return;
+        }
+        for (team, _) in completed.iter().filter(|(_, is_winner)| *is_winner) {
+            // `GameMessageService` keeps a won card for the feed, with the stalemate's wording when a stalemate won it.
+            let line = if by_stalemate.contains(team) {
+                texts::completed_card_by_stalemate(team_name(team))
+            } else {
+                texts::completed_card(team_name(team))
+            };
+            self.feed_push(host, feed::Draft::team_line(Kind::Card, team, line));
         }
         for player in host.players() {
             let own = self.teams.team_of(player.uuid);
@@ -921,6 +943,70 @@ impl Session {
             let on_team_or_spectator = self.teams.team_of(player.uuid).map_or(true, |own| own == team);
             let line = if hides && !on_team_or_spectator { hidden } else { shown };
             host.tell_line(player.uuid, line);
+        }
+    }
+
+    /// `GameMessageService.addGameMessage` for a scored item: kept for the feed and sent to the players who see it.
+    fn feed_item(&mut self, host: &mut dyn ServerHost, team: &str, lost: bool, picture: (CardTileImage, Vec<CardTileImage>), shown: &Line, hidden: &Line) {
+        self.feed_push(host, feed::Draft::item(team, lost, shown.clone(), hidden.clone(), picture));
+    }
+
+    /// Keeps a message made now and sends it to each player it is for, as `addGameMessage` does.
+    fn feed_push(&mut self, host: &mut dyn ServerHost, draft: feed::Draft) {
+        let at = self.elapsed_ms_u64();
+        let entry = self.feed.push(at, draft);
+        for player in host.players() {
+            let viewer = self.feed_viewer(player.uuid, &entry);
+            if viewer.enabled {
+                let (path, payload) = feed::payload(&entry, viewer, false);
+                host.send(player.uuid, path, payload);
+            }
+        }
+    }
+
+    /// Whether a player gets a message of the feed, and whether an item is hidden from them (`GameMessageService.isEnabled`,
+    /// `createItemScoredMessage`): the item and line rules of the chat, and a player on another team does not see a
+    /// hidden item's name.
+    fn feed_viewer(&self, player: u128, entry: &feed::Entry) -> Viewer {
+        let on_team_or_spectator = self.teams.team_of(player).map_or(true, |own| own == entry.team);
+        let wants = |pick: fn(&PlayerSettings) -> bool| self.settings.get(&player).map_or(true, pick);
+        match entry.kind {
+            Kind::Item { .. } => Viewer {
+                enabled: (SHOW_COMPLETED_ITEMS || on_team_or_spectator) && wants(|s| s.item_messages),
+                hidden: self.rules.hidden_consume.hidden_items && !on_team_or_spectator && self.game.status() != GameStatus::Postgame,
+            },
+            Kind::Line => Viewer { enabled: (SHOW_COMPLETED_LINES || on_team_or_spectator) && wants(|s| s.score_messages), hidden: false },
+            Kind::Card => Viewer { enabled: wants(|s| s.score_messages), hidden: false },
+            Kind::Leading => Viewer { enabled: SHOW_LEADING_TEAM && wants(|s| s.leading_messages), hidden: false },
+        }
+    }
+
+    /// Sends the feed to the players who asked for it on the last tick (`scheduleResendMessages`).
+    fn flush_feed(&mut self, host: &mut dyn ServerHost) {
+        for player in self.feed.take_pending() {
+            for entry in self.feed.entries() {
+                let viewer = self.feed_viewer(player, entry);
+                if viewer.enabled {
+                    let (path, payload) = feed::payload(entry, viewer, true);
+                    host.send(player, path, payload);
+                }
+            }
+        }
+    }
+
+    /// `GameMessageController`: before play the feed is cleared for everyone, and after the game it is sent again.
+    fn feed_status_changed(&mut self, host: &mut dyn ServerHost, status: GameStatus) {
+        match status {
+            GameStatus::Pregame => {
+                self.feed.clear();
+                send_all(host, feed::clear());
+            }
+            GameStatus::Postgame => {
+                for player in host.players() {
+                    self.feed.request_resend(player.uuid);
+                }
+            }
+            _ => {}
         }
     }
 
@@ -961,6 +1047,7 @@ impl Session {
                 host.tell_line(player.uuid, &line);
             }
         }
+        self.feed_push(host, feed::Draft::team_line(Kind::Line, team, line));
     }
 
     /// The team a tie is announced for: the leader when ties are allowed (`getLeading(allowTies = true)`), then among the
@@ -985,7 +1072,7 @@ impl Session {
     /// After the goals are checked: when the leading team changed while the game still runs, the new leader (or the tie)
     /// is announced to the players who keep `leadingMessages` on. Nothing with a single team, and nothing when the change
     /// ended the game, as `postTickCards` returns before the leader is checked (`sendTeamLeading`, `sendTeamTied`).
-    fn announce_leader(&self, host: &mut dyn ServerHost, before: &Standing) {
+    fn announce_leader(&mut self, host: &mut dyn ServerHost, before: &Standing) {
         if self.game.status() != GameStatus::Playing || !SHOW_LEADING_TEAM || self.round_teams().len() < 2 {
             return;
         }
@@ -1009,6 +1096,7 @@ impl Session {
                 host.tell_line(player.uuid, &line);
             }
         }
+        self.feed_push(host, feed::Draft::team_line(Kind::Leading, &team, line));
     }
 
     /// Notes the teams that have reached the goal, and ends the game when the end condition holds. In a one-card round
@@ -1044,7 +1132,7 @@ impl Session {
         if !ends {
             self.announce_finished(host, &newly);
             let completed: Vec<(String, bool)> = newly.iter().map(|team| (team.clone(), true)).collect();
-            self.send_card_completed(host, &completed);
+            self.send_card_completed(host, &completed, &[]);
             self.reveal_finished(host, &newly);
         }
         if ends {
@@ -1215,10 +1303,10 @@ impl Session {
             self.end_game(host, self.reached.first().cloned());
             return;
         }
-        for team in won_by_stalemate {
-            host.broadcast_line(&texts::completed_card_by_stalemate(team_name(&team)));
+        for team in &won_by_stalemate {
+            host.broadcast_line(&texts::completed_card_by_stalemate(team_name(team)));
         }
-        self.send_card_completed(host, &completed);
+        self.send_card_completed(host, &completed, &won_by_stalemate);
     }
 
     /// Ends the game with `winner` (`None` for nobody), through the game's own end. The players stay where they are, on
@@ -1481,6 +1569,7 @@ impl Session {
     /// One server tick. Before play, the ready timer runs and starts the game when it ends. Otherwise the game moves
     /// on, and its events go to everyone.
     pub fn tick(&mut self, host: &mut dyn ServerHost) {
+        self.flush_feed(host);
         self.tick_world(host);
         self.tick_game(host);
         self.tick_night_vision(host);
@@ -2529,6 +2618,7 @@ impl Session {
             match event {
                 Event::StatusChanged(status) => {
                     send_all(host, self.game_status());
+                    self.feed_status_changed(host, status);
                     if matches!(status, GameStatus::Starting | GameStatus::Playing) {
                         self.dismiss_ready_screen(host);
                     }
@@ -3155,6 +3245,8 @@ impl Session {
                 }
             };
             self.announce_item(host, team, &shown, &hidden);
+            let picture = feed_picture(host, team, &squares, *square, &tags);
+            self.feed_item(host, team, !claimed.contains(square), picture, &shown, &hidden);
         }
         self.send_tiles_after_find(host, team);
         self.send_lost(host, team, removed.len());
@@ -3576,6 +3668,10 @@ impl Session {
     /// Keeps the server's team list in step with the player's team, so their name is coloured in the lobby too (the
     /// original puts them on the vanilla team as they join, `TeamService.joinTeam`).
     fn sync_team(&mut self, host: &mut dyn ServerHost, player: u128) {
+        // `GameMessageController`: a team change clears the player's feed and sends it again.
+        let (path, payload) = feed::clear();
+        host.send(player, path, payload);
+        self.feed.request_resend(player);
         let name = player_name(&*host, player);
         match self.teams.team_of(player) {
             Some(key) => {
@@ -4560,6 +4656,14 @@ fn vote_from_name(name: &str) -> Result<VoteChoice, String> {
 
 fn send(host: &mut dyn ServerHost, player: u128, (path, payload): (&'static str, Vec<u8>)) {
     host.send(player, path, payload);
+}
+
+/// The picture of a square for the feed (`toCardTileImage`): the square's item and decoration, and for a square of several
+/// items the first four (`SomeOfEntry`).
+fn feed_picture(host: &dyn ServerHost, team: &str, squares: &[objectives::Square], index: usize, tags: &objectives::Tags) -> (CardTileImage, Vec<CardTileImage>) {
+    let item_id = |item: &str| host.item_numeric_id(item);
+    let tile = objectives::to_tile(team, &squares[index], index, false, &item_id, tags);
+    (tile.image, tile.image_list.into_iter().take(4).collect())
 }
 
 fn send_all(host: &mut dyn ServerHost, (path, payload): (&'static str, Vec<u8>)) {

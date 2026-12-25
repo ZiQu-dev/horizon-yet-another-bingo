@@ -370,10 +370,18 @@ fn full_game_from_start_to_game_over() {
         assert!(!over.is_update, "the end screen opens");
         assert_eq!(over.scores, vec![ranking(0, "bingo_red", "Red", 5, 1, 1, "PT5S")]);
     }
-    assert_eq!(finish.len(), 14, "tiles, score, game status, end screen, vote options and the postgame card view (titles and tiles) for each of 2 players");
+    // The message feed (`game_message`) is checked on its own below: the count here is the rest of the finish.
+    let feed_messages = |who: u128| finish.iter().filter(|s| s.player == who && s.path == "game_message").count();
+    assert_eq!(feed_messages(ALICE), 6, "the five finds and the won card are in Alice's feed");
+    assert_eq!(feed_messages(BOB), 6, "the five finds and the won card are in Bob's feed");
+    assert_eq!(finish.iter().filter(|s| s.path != "game_message").count(), 14, "tiles, score, game status, end screen, vote options and the postgame card view (titles and tiles) for each of 2 players");
     assert!(run(&mut session, &mut host, None, "status").contains("Postgame"));
 
-    // After the end, nothing more: ticks and further finds are silent and nothing is announced.
+    // The end sends the feed again on the next tick (`GameMessageController`, POSTGAME), once: only the feed is sent.
+    session.tick(&mut host);
+    let resent = host.take();
+    assert!(!resent.is_empty() && resent.iter().all(|s| s.path == "game_message"), "the feed again, got {:?}", resent.iter().map(|s| &s.path).collect::<Vec<_>>());
+    // After that, nothing more: ticks and further finds are silent and nothing is announced.
     session.tick(&mut host);
     session.on_inventory(&mut host, BOB, &HashMap::from([(names[5].clone(), 1)]));
     assert!(host.take().is_empty());
