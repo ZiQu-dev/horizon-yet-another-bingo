@@ -40,10 +40,13 @@ const COMMAND: &str = "bingo";
 /// Whether this process is a game client, so any server the mod runs in is its integrated server (set at registration).
 static CLIENT_PROCESS: AtomicBool = AtomicBool::new(false);
 /// The shortcuts a player or the console may type without `bingo`.
-const SHORTCUTS: [&str; 3] = ["join", "ready", "spectator"];
+const SHORTCUTS: [&str; 4] = ["join", "ready", "spectator", "coords"];
 /// The usages the mod registers, each with a line that parses to what it runs. The operator level comes from
 /// `commands::requires_op`, so the rule lives in one place.
-const USAGES: [(&str, &str); 74] = [
+const USAGES: [(&str, &str); 77] = [
+    ("coords", "coords"),
+    ("coords list", "coords list"),
+    ("coords <message:text>", "coords hi"),
     ("bingo unlockrecipes <state:word>", "unlockrecipes on"),
     ("bingo status", "status"),
     ("bingo book", "book"),
@@ -477,6 +480,14 @@ impl ServerHost for ServerAdapter<'_> {
             Ok(mod_api::GameRuleValue::Bool(value)) => Some(value),
             _ => None,
         }
+    }
+
+    fn player_block(&self, player: u128) -> Option<([i32; 3], String)> {
+        let host: &dyn mod_api::ServerHost = &*self.host;
+        let player = host.player(player)?;
+        let pos = player.entity().position(host)?;
+        let dimension = player.dimension(host)?.to_string();
+        Some((pos.map(|c| c.floor() as i32), dimension))
     }
 
     fn world_port(&mut self) -> Option<&mut dyn WorldPort> {

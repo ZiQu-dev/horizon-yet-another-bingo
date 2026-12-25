@@ -166,6 +166,11 @@ pub trait ServerHost {
     fn item_name_key(&self, item: &str) -> String {
         format!("item.{}", item.replacen(':', ".", 1))
     }
+    /// A player's block position and dimension identifier (`minecraft:overworld`), for `/coords`. `None` when the host
+    /// cannot tell, which is the default.
+    fn player_block(&self, _player: u128) -> Option<([i32; 3], String)> {
+        None
+    }
     /// The world's control for the lobby flow (the lobby level, the vanilla reset, the players' moves). `None` when the
     /// host has none: a game then starts at once, without the lobby. The default is `None`.
     fn world_port(&mut self) -> Option<&mut dyn WorldPort> {
