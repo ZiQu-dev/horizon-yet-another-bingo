@@ -163,3 +163,18 @@ fn another_entity_replaces_the_tooltip_but_keeps_the_fade_in_that_is_done() {
         other => panic!("expected one tooltip, got {other:?}"),
     }
 }
+
+#[test]
+fn a_tooltips_colours_are_kept_on_a_single_line_and_on_each_wrapped_one() {
+    use horizon_bingo::nbt::Nbt;
+    let colored = |text: &str, color: &str| Nbt::compound(vec![("text", Nbt::string(text)), ("color", Nbt::string(color))]);
+    let counts = Nbt::compound(vec![
+        ("text", Nbt::string("")),
+        ("extra", Nbt::list(vec![colored("1", "red"), Nbt::compound(vec![("text", Nbt::string(" "))]), colored("9", "green")])),
+    ]);
+    let long = "a".repeat(30) + " " + &"b".repeat(30);
+    let p = TooltipPacket { text: vec![Text(counts), Text(colored(&long, "green"))], entity_id: 1 };
+    let lines = horizon_bingo::tooltip_draw::colored_tooltip_lines(&p, lang(), &width6);
+    assert_eq!(lines[0], "\u{a7}c1\u{a7}r \u{a7}a9");
+    assert_eq!(lines[1..], [format!("\u{a7}a{}", "a".repeat(30)), format!("\u{a7}a{}", "b".repeat(30))]);
+}

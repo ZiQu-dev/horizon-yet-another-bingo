@@ -22,7 +22,7 @@
 
 use crate::state::HudState;
 use crate::text_plain::Lang;
-use crate::tooltip_draw::{tooltip_lines, FADE_MS, FADE_OUT_DELAY_MS, HORIZONTAL_SHIFT, LOOK_TICKS, VERTICAL_OFFSET};
+use crate::tooltip_draw::{colored_tooltip_lines, tooltip_lines, FADE_MS, FADE_OUT_DELAY_MS, HORIZONTAL_SHIFT, LOOK_TICKS, VERTICAL_OFFSET};
 use crate::ui_draw::UiDraw;
 
 /// `TooltipHudRenderer`'s state between ticks and frames.
@@ -90,7 +90,7 @@ impl LookTooltip {
         let widest = lines.iter().map(|l| text_width(l)).max().unwrap_or(0);
         let x = gui.0 / 2 - widest / 2 - HORIZONTAL_SHIFT;
         let y = (gui.1 as f64 * 0.5) as i32 + VERTICAL_OFFSET;
-        vec![UiDraw::Tooltip { x, y, lines }]
+        vec![UiDraw::Tooltip { x, y, lines: colored_tooltip_lines(packet, lang, text_width) }]
     }
 
     /// The alpha the tooltip is drawn with at `now_ms`: `fadeIn * fadeOut`, 0 to 1. Zero while nothing shows.
