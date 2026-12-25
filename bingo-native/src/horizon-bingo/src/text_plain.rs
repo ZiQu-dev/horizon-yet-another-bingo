@@ -92,6 +92,29 @@ pub fn named_color(name: &str) -> Option<u32> {
     })
 }
 
+/// The formatting code (`\u{a7}a`) of a vanilla text colour; `None` for a hex colour, which has no code.
+pub fn color_code(rgb: u32) -> Option<&'static str> {
+    Some(match rgb {
+        0x000000 => "\u{a7}0",
+        0x0000AA => "\u{a7}1",
+        0x00AA00 => "\u{a7}2",
+        0x00AAAA => "\u{a7}3",
+        0xAA0000 => "\u{a7}4",
+        0xAA00AA => "\u{a7}5",
+        0xFFAA00 => "\u{a7}6",
+        0xAAAAAA => "\u{a7}7",
+        0x555555 => "\u{a7}8",
+        0x5555FF => "\u{a7}9",
+        0x55FF55 => "\u{a7}a",
+        0x55FFFF => "\u{a7}b",
+        0xFF5555 => "\u{a7}c",
+        0xFF55FF => "\u{a7}d",
+        0xFFFF55 => "\u{a7}e",
+        0xFFFFFF => "\u{a7}f",
+        _ => return None,
+    })
+}
+
 fn push(walk: &mut Walk<'_>, out: &mut Vec<StyledRun>, text: &str, rgb: Option<u32>) {
     if text.is_empty() {
         return;

@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use crate::text::Text;
-use crate::text_plain::{flatten, Lang};
+use crate::text_plain::{color_code, flatten, runs, Lang};
 use crate::tooltip_v2::TooltipPacket;
 
 /// `lookingAtTicks >= 20`: the entity must be looked at for 20 ticks before its tooltip shows (the counter is capped at 20).
@@ -125,6 +125,36 @@ pub fn tooltip_lines(packet: &TooltipPacket, lang: Lang<'_>, width_of: &dyn Fn(&
         .iter()
         .flat_map(|t: &Text| wrap_lines(&flatten(t, lang), WRAP_WIDTH, width_of))
         .collect()
+}
+
+/// `tooltip_lines` with the entries' colours, written as formatting codes the game's font reads. An entry that fits on one
+/// line keeps the colour of each part; a wrapped one takes the colour of its first part on every line.
+pub fn colored_tooltip_lines(packet: &TooltipPacket, lang: Lang<'_>, width_of: &dyn Fn(&str) -> i32) -> Vec<String> {
+    let code = |rgb: Option<u32>| rgb.and_then(color_code);
+    let mut out = Vec::new();
+    for entry in &packet.text {
+        let parts = runs(entry, lang);
+        let lines = wrap_lines(&flatten(entry, lang), WRAP_WIDTH, width_of);
+        if lines.len() == 1 {
+            let mut line = String::new();
+            let mut colored = false;
+            for part in &parts {
+                match code(part.rgb) {
+                    Some(code) => line.push_str(code),
+                    // Back to the tooltip's own colour after a coloured part.
+                    None if colored => line.push_str("\u{a7}r"),
+                    None => {}
+                }
+                colored = code(part.rgb).is_some();
+                line.push_str(&part.text);
+            }
+            out.push(line);
+        } else {
+            let color = parts.first().and_then(|part| code(part.rgb)).unwrap_or_default();
+            out.extend(lines.into_iter().map(|line| format!("{color}{line}")));
+        }
+    }
+    out
 }
 
 /// `Font.wrapLines` for plain text: a newline always breaks; a line that is too wide breaks at its last space, the

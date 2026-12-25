@@ -571,6 +571,17 @@ fn cut_word(word: &str, max_width: i32, width_of: &dyn Fn(&str) -> i32) -> (Vec<
 
 /// The commands of the whole card row, the hit regions, and the tooltip, for one frame.
 pub fn frame(input: &CardsInput<'_>, scroll: &CardsScroll) -> CardsFrame {
+    frame_with(input, scroll, None)
+}
+
+/// [`frame`] while the screen closes (`requestClose`): the entrance runs backwards with `EXP_OUT_REVERSE`, so the
+/// card goes back to its HUD spot. `leaving` is that progress from 1 (the row, at the start of the close) to 0 (the
+/// HUD spot, at its end). The cards are drawn with `isGui = false` then, as the original does.
+pub fn frame_leaving(input: &CardsInput<'_>, scroll: &CardsScroll, leaving: f32) -> CardsFrame {
+    frame_with(input, scroll, Some(leaving))
+}
+
+fn frame_with(input: &CardsInput<'_>, scroll: &CardsScroll, leaving: Option<f32>) -> CardsFrame {
     let mut next = *scroll;
     step(&mut next);
     let mut out = CardsFrame {
@@ -608,7 +619,7 @@ pub fn frame(input: &CardsInput<'_>, scroll: &CardsScroll) -> CardsFrame {
     // The card's scale and the entrance position, shared by every card of the row.
     let (eased, scale) = match &input.entrance {
         Some(en) => {
-            let e = entrance_eased(en.duration_ms, input.elapsed_ms);
+            let e = leaving.unwrap_or_else(|| entrance_eased(en.duration_ms, input.elapsed_ms));
             (e, en.from_scale * (1.0 - e) + e)
         }
         None => (1.0, 1.0),
@@ -648,7 +659,8 @@ pub fn frame(input: &CardsInput<'_>, scroll: &CardsScroll) -> CardsFrame {
         })
         .map(|p| p.index)
         .next_back();
-    let entrance_done = input.entrance.as_ref().is_none_or(|en| input.elapsed_ms > en.duration_ms);
+    // `interpolateX.isDone()`: the close restarts the interpolation, so the card is not done while it closes.
+    let entrance_done = leaving.is_none() && input.entrance.as_ref().is_none_or(|en| input.elapsed_ms > en.duration_ms);
     // `interpolateKey` is set once and never cleared (`BingoHudScreen.kt:123`), so that card keeps full opacity for the
     // whole life of the screen, not only while it slides.
     let sliding_team: Option<TeamKey> = input.entrance.as_ref().map(|en| en.team.clone());
@@ -669,7 +681,8 @@ pub fn frame(input: &CardsInput<'_>, scroll: &CardsScroll) -> CardsFrame {
             items: input.items,
             images: input.images,
             team_name: slot.team_name.clone(),
-            is_gui: true,
+            // `isGui` is false once the screen closes (`requestClose`).
+            is_gui: leaving.is_none(),
         };
         out.draws.extend(place(draw_card(&view), p.x, p.y, p.scale));
 

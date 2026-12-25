@@ -188,7 +188,12 @@ impl Part {
 /// The book's pages in the order the player reads them: the settings page first when the player has seen the tutorial,
 /// the welcome page first otherwise, and the hints last. The settings page is for every player.
 pub fn pages(view: &PageView) -> Vec<Part> {
-    let welcome = welcome_page(view.operator);
+    pages_in(view, true)
+}
+
+/// [`pages`] for a world in Lobby Mode or not: without the lobby an operator is pointed to the commands, not the menu.
+pub fn pages_in(view: &PageView, lobby_mode: bool) -> Vec<Part> {
+    let welcome = welcome_page(view.operator, lobby_mode);
     let settings = settings_page(view.settings, view.hud);
     let hints = hints_page(view.hud);
     if view.settings.seen_tutorial {
@@ -231,7 +236,7 @@ fn tags(keep: bool) -> String {
 
 /// The welcome page (`bingo.intro.*`): the title and version, the configure text for an operator, the wiki link and
 /// the line for everyone else.
-fn welcome_page(operator: bool) -> Part {
+fn welcome_page(operator: bool, lobby_mode: bool) -> Part {
     let link = Part::translate("bingo.intro.welcome_link", "Yet Another Bingo", vec![])
         .color("dark_green")
         .underlined()
@@ -243,11 +248,11 @@ fn welcome_page(operator: bool) -> Part {
     ];
     if operator {
         parts.push(Part::text("\n\n"));
-        parts.push(Part::translate(
-            "bingo.intro.use_config_menu",
-            "Use the menu in front of you to configure the game.",
-            vec![],
-        ));
+        parts.push(if lobby_mode {
+            Part::translate("bingo.intro.use_config_menu", "Use the menu in front of you to configure the game.", vec![])
+        } else {
+            Part::translate("bingo.intro.use_config_commands", "Use the '/bingo' command to configure the game.", vec![])
+        });
     }
     let wiki = Part::translate("bingo.intro.read_how_to_play_link", "how to play", vec![])
         .color("dark_green")

@@ -43,6 +43,7 @@ pub mod client;
 pub mod atlas;
 pub mod text_plain;
 pub mod card_draw;
+pub mod multi_cards;
 pub mod assets;
 pub mod message_draw;
 pub mod ready_draw;
@@ -64,6 +65,7 @@ pub mod fireworks;
 pub mod config;
 pub mod settings_screen;
 pub mod lobby_world;
+mod inflate;
 pub mod title_button;
 
 pub mod hud_keys;

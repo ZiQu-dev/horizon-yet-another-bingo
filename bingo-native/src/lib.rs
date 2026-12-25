@@ -16,7 +16,8 @@ use mod_api::{
     RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerAboutToStartEvent, ServerChatEvent, ServerHost, ServerStoppingEvent, ServerTickEvent,
-    EntityRef, HostSide, RightClickBlockEvent, HudMode, Identifier, ItemKey, LevelsResetEvent, SoundPlay, Text,
+    AttackEntityEvent, EntityInteractEvent, EntityRef, HostSide, HudMode, Identifier, InteractionResult, ItemKey,
+    LevelsResetEvent, RightClickBlockEvent, RightClickItemEvent, SoundPlay, Text,
 };
 use std::{
     collections::HashMap,
@@ -25,8 +26,10 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+mod countdown_lock;
 mod lobby_scene;
 mod server;
+mod nbt_tag;
 mod title_button;
 
 /// How many text widths are kept before the cache starts again.
@@ -326,9 +329,6 @@ struct Adapter<'a> {
     host: &'a mut dyn ClientHost,
 }
 
-// PORT-GAP: `looked_at_player` is not answered (the default, None): the new API has no client entity list, and the
-// crosshair's entity has no UUID the client can read (`EntityRef::uuid` is server-side), so the player tooltip is lost.
-
 impl BingoHost for Adapter<'_> {
     fn send_to_server(&mut self, channel: &str, data: &[u8]) -> Result<(), String> {
         // PORT-GAP: `minecraft:register` is vanilla's channel and cannot be declared here, so the client's list of
@@ -358,6 +358,13 @@ impl BingoHost for Adapter<'_> {
     fn draw_vanilla_nine_slice(&mut self, _: &str, _: f32, _: f32, _: f32, _: f32, _: Argb) {}
 
     fn draw_tooltip(&mut self, _: &[String], _: i32, _: i32) {}
+
+    /// `client.lookingAt()`: the entity under the crosshair, by the UUID the client has for it (`entity_known_uuid`, a
+    /// player's profile, the one the server added any other entity with). A block, or nothing, gives None.
+    fn looked_at_player(&self) -> Option<u128> {
+        let Some(mod_api::CrosshairTarget::Entity { entity, .. }) = self.host.crosshair_target() else { return None };
+        entity.known_uuid(&*self.host)
+    }
 
     // PORT-GAP: `player_face` is not overridden (the default, None): the new client API has no skin pixels, so the
     // card and score faces are dropped.
@@ -434,6 +441,10 @@ impl BingoHost for Adapter<'_> {
     fn config_changed(&mut self, json: &str) {
         write_client_config(&*self.host, json);
         *CONFIG_TEXT.lock().unwrap_or_else(PoisonError::into_inner) = Some(json.to_owned());
+    }
+
+    fn send_chat(&mut self, message: &str) -> bool {
+        self.host.send_chat(message).is_ok()
     }
 
     fn play_sound(&mut self, key: SoundKey, volume: f32, pitch: f32) {
@@ -923,7 +934,7 @@ impl Hooks for Mod {
 
     fn living_drops(&self, _host: &mut dyn ServerHost, event: &mut LivingDropsEvent<'_>) -> Flow {
         if event.player.is_some() {
-            server::remove_vanishing_drops(event.drops);
+            server::remove_vanishing_drops(event.player, event.drops);
         }
         Flow::Continue
     }
@@ -945,7 +956,7 @@ impl Hooks for Mod {
         let Some(line) = command_line(&event.command) else { return Flow::Continue };
         match &event.source {
             CommandSource::Player { player, .. } => server::perform_command(host, player.uuid(), &line),
-            _ => server::perform_console_command(host, &line),
+            source => server::perform_console_command(host, &line, matches!(source, CommandSource::Console { .. })),
         }
     }
 
@@ -965,6 +976,10 @@ impl Hooks for Mod {
     /// A right click on the lobby's menu signs or a team pad (server side, main hand): opens the menu or joins the team.
     fn right_click_block(&self, host: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
         let _ = host;
+        if countdown_lock::locked(self) {
+            *event.cancellation_result = InteractionResult::Fail;
+            return Flow::Cancel;
+        }
         let mut result = *event.cancellation_result;
         let flow = lobby_scene::right_click_block(event.click, &mut result);
         *event.cancellation_result = result;
@@ -973,5 +988,24 @@ impl Hooks for Mod {
 
     fn menu_closed(&self, _host: &mut dyn ServerHost, event: &mut MenuClosedEvent) {
         server::menu_closed(event.uuid, event.window);
+    }
+
+    /// `PlayerInteractEvent.RightClickItem`: the use of an item (in the air, or on a block that let it through) does
+    /// nothing while the start locks the actions.
+    fn right_click_item(&self, _host: HostSide<'_>, _event: &mut RightClickItemEvent<'_>) -> Flow {
+        if countdown_lock::locked(self) { Flow::Cancel } else { Flow::Continue }
+    }
+
+    /// `PlayerInteractEvent.EntityInteract`: a right click on a mob fails while the start locks the actions.
+    fn entity_interact(&self, host: HostSide<'_>, event: &mut EntityInteractEvent<'_>) -> Option<InteractionResult> {
+        if countdown_lock::locked(self) {
+            return Some(InteractionResult::Fail);
+        }
+        lobby_scene::entity_interact(host, event)
+    }
+
+    /// `AttackEntityEvent`, server side: the blow does nothing while the start locks the actions.
+    fn attack_entity(&self, _host: &mut dyn ServerHost, _event: &mut AttackEntityEvent<'_>) -> Flow {
+        if countdown_lock::locked(self) { Flow::Cancel } else { Flow::Continue }
     }
 }

@@ -8,15 +8,18 @@
 //! chest equivalent, so the layout is the port's own. The original's game-mode toggles are independent; the port's
 //! `Mode` is one exclusive value, so Standard, Inventory and Lockout are three choices.
 //!
-//! The Items page offers the five difficulty presets of the `difficulty` command, the card's current one selected. The
-//! Root page has the reroll and the team settings (auto shuffle, team count), the Features page the starting kit. Each
-//! of these runs the command of the same name, so the menu adds no rule of its own.
+//! The Items page offers the five difficulty presets of the `difficulty` command, the card's current one selected, and a
+//! link to the tier counts page: one stepper per tier (`+` and `-`), with the total. A stepper's counts are a draft
+//! while they do not add up to the card's squares; the draft becomes the round's counts once they do. The Root page
+//! has the reroll and the team settings (auto shuffle, team count), the Features page the starting kit. Each of these
+//! runs the command of the same name, so the menu adds no rule of its own.
 
 use super::commands::{parse, requires_op};
 use super::difficulty;
 use super::multicard::{StalemateBehavior, WinCondition};
 use super::options::{EndWhen, Goal, Mode, Options};
 use super::teams::PRESETS as TEAM_PRESETS;
+use super::types::CARD_SQUARES;
 
 /// Rows of every menu page.
 pub const ROWS: u8 = 4;
@@ -63,6 +66,8 @@ pub enum Page {
     Features,
     Goal,
     Items,
+    /// The tier counts as the steppers show them (S, A, B, C, D). A draft until the counts add up to the card's squares.
+    Tiers([usize; 5]),
     Warnings(String),
     /// `Reset Defaults` asks first (the original's `MenuState.ResetPrompt`).
     ResetPrompt,
@@ -77,6 +82,8 @@ pub enum Action {
     Run(String),
     /// Shows another page.
     Open(Page),
+    /// A tier stepper: shows the tier counts as they become, and runs `difficulty` once they add up to the card's squares.
+    Step([usize; 5]),
     /// Closes the menu.
     Close,
 }
@@ -106,6 +113,8 @@ pub enum Outcome {
     Nothing,
     /// Shows this page in the same chest.
     Show(Page),
+    /// Runs this command line, then shows the page in the same chest.
+    Commit { page: Page, line: String },
     Close,
     /// A line for the clicker only.
     Tell(String),
@@ -184,6 +193,7 @@ pub fn slots(page: &Page, view: &View) -> Vec<(usize, Slot)> {
         Page::Features => features(view),
         Page::Goal => goal(view),
         Page::Items => items(view),
+        Page::Tiers(counts) => tiers(*counts, view),
         Page::Warnings(text) => warnings(text, view),
         Page::ResetPrompt => reset_prompt(view),
     }
@@ -215,8 +225,27 @@ pub fn click(page: &Page, slot: usize, view: &View) -> Outcome {
             refused => refused,
         },
         Action::Open(next) => Outcome::Show(next),
+        Action::Step(counts) => match gate_command("difficulty easy".to_string(), view) {
+            Outcome::Run(_) => step_outcome(counts, view),
+            refused => refused,
+        },
         Action::Close => Outcome::Close,
         Action::Run(line) => gate_command(line, view),
+    }
+}
+
+/// What a tier stepper leads to: the counts add up to the card's squares and differ from the round's, so the command runs;
+/// otherwise the draft is shown.
+fn step_outcome(counts: [usize; 5], view: &View) -> Outcome {
+    let total: usize = counts.iter().sum();
+    if total == CARD_SQUARES && counts != view.rules.tier_counts {
+        let names: Vec<String> = counts.iter().map(usize::to_string).collect();
+        Outcome::Commit {
+            page: Page::Tiers(counts),
+            line: format!("difficulty {}", names.join(" ")),
+        }
+    } else {
+        Outcome::Show(Page::Tiers(counts))
     }
 }
 
@@ -998,7 +1027,62 @@ fn items(view: &View) -> Vec<(usize, Slot)> {
         ),
     )];
     out.extend(difficulty_slots(view));
+    out.push(at(
+        20,
+        link(
+            "minecraft:comparator",
+            "Tier counts",
+            vec!["Set how many squares of each tier the card has, one tier at a time.".to_string()],
+            Page::Tiers(view.rules.tier_counts),
+        ),
+    ));
     back_and_close(&mut out, Page::Root);
+    out
+}
+
+/// The tier steppers of the Items page: a `+` and a `-` per tier (columns 2 to 6 of rows 0 to 2), the count between them
+/// in row 1, and the total in slot 31. A stepper stops at 0 and at the card's squares for one tier.
+fn tiers(counts: [usize; 5], view: &View) -> Vec<(usize, Slot)> {
+    let total: usize = counts.iter().sum();
+    let mut out = vec![at(
+        31,
+        info(
+            "minecraft:map",
+            &format!("Total {total} of {CARD_SQUARES}"),
+            wrap(&format!(
+                "The card needs {CARD_SQUARES} squares. Its tiers change only when they add up to that."
+            )),
+        ),
+    )];
+    for (i, tier) in difficulty::TIER_NAMES.iter().enumerate() {
+        let column = 2 + i;
+        let mut up = counts;
+        up[i] = (counts[i] + 1).min(CARD_SQUARES);
+        let mut down = counts;
+        down[i] = counts[i].saturating_sub(1);
+        let mut lore = vec!["Click to add one square.".to_string()];
+        lore.extend(gate(view));
+        out.push((column, slot("minecraft:lime_dye", &format!("{tier} +1"), lore, Action::Step(up))));
+        out.push((
+            18 + column,
+            slot(
+                "minecraft:red_dye",
+                &format!("{tier} -1"),
+                vec!["Click to remove one square.".to_string()],
+                Action::Step(down),
+            ),
+        ));
+        out.push((
+            9 + column,
+            slot(
+                "minecraft:paper",
+                &format!("{tier}: {}", counts[i]),
+                vec![format!("Squares of tier {tier} on the card.")],
+                Action::None,
+            ),
+        ));
+    }
+    back_and_close(&mut out, Page::Items);
     out
 }
 

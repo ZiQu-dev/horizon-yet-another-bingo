@@ -38,6 +38,10 @@ pub trait ServerHost {
     fn set_game_rule(&mut self, rule: &str, value: bool) {
         self.command(&format!("gamerule {rule} {value}"));
     }
+    /// The value of a boolean game rule, or `None` when the host cannot read it (the default).
+    fn game_rule_bool(&self, _rule: &str) -> Option<bool> {
+        None
+    }
     /// Runs a console command now and returns its result (vanilla's count for `clear ... 0`, a success count for others),
     /// or `None` when the host cannot read it. Unlike `command`, this is not queued. The default is `None`; the Horizon
     /// adapter answers from `run_command_with_output` (Horizon 918dc1f01d and later), and a host without it gets `None`,
@@ -52,6 +56,11 @@ pub trait ServerHost {
     }
     /// Takes away every stack of a player with the custom-data tag `tag`. The default does nothing.
     fn remove_tagged(&mut self, _player: u128, _tag: &str) {}
+    /// Opens a dialog (`dialog`, a dialog as a data pack's file writes it) on one player's screen. `false` when the
+    /// host cannot, which is the default: the caller then sends the same lines in chat.
+    fn show_dialog(&mut self, _player: u128, _dialog: &crate::nbt::Nbt) -> bool {
+        false
+    }
     /// Shows or updates a boss bar for one player. `progress` is 0.0 to 1.0. `visible` false removes it.
     fn boss_bar(&mut self, _player: u128, _id: &str, _title: &str, _progress: f32, _visible: bool) {}
     /// A title and a subtitle in the middle of one player's screen (`/title`), with the default times. The default does
@@ -161,6 +170,20 @@ pub trait ServerHost {
     /// `block.<ns>.<path>` for an item that is a block. The default is the item key.
     fn item_name_key(&self, item: &str) -> String {
         format!("item.{}", item.replacen(':', ".", 1))
+    }
+    /// A player's block position and dimension identifier (`minecraft:overworld`), for `/coords`. `None` when the host
+    /// cannot tell, which is the default.
+    fn player_block(&self, _player: u128) -> Option<([i32; 3], String)> {
+        None
+    }
+    /// Whether this is a dedicated server, whose operator may turn Lobby Mode on (`/bingo lobby`). The default is no.
+    fn is_dedicated_server(&self) -> bool {
+        false
+    }
+    /// Turns Lobby Mode on for this world (`/bingo lobby confirm`, after its warnings) and asks the server to stop, so it
+    /// begins with the next start. False when it could not be turned on; nothing then changes. The default cannot.
+    fn turn_on_lobby_mode(&mut self) -> bool {
+        false
     }
     /// The world's control for the lobby flow (the lobby level, the vanilla reset, the players' moves). `None` when the
     /// host has none: a game then starts at once, without the lobby. The default is `None`.

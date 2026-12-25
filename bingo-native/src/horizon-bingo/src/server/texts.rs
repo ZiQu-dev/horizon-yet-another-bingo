@@ -5,6 +5,7 @@
 //!
 //! The keys are `bingo.native.*`, so the original mod's own `bingo.*` keys keep their meaning.
 use super::options::{EndWhen, Goal};
+use super::teams;
 
 /// A line with a translation key: the English template and the arguments that fill its `%s` places.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -15,6 +16,12 @@ pub struct Line {
     /// Per argument, the translation key a client shows in its place (an item's name), when the argument is one. The
     /// argument itself is the English of that key.
     pub arg_keys: Vec<Option<String>>,
+    /// The game clock in front of the line, as `GameMessageService.formatWithTime` writes it, when set.
+    pub elapsed_ms: Option<i64>,
+    /// The colour of the whole line (a vanilla formatting name in lower case), when set.
+    pub color: Option<String>,
+    /// Per argument, its colour (a vanilla formatting name in lower case), when it has one.
+    pub arg_colors: Vec<Option<String>>,
 }
 
 impl Line {
@@ -24,7 +31,30 @@ impl Line {
             template,
             args: args.iter().map(|arg| arg.to_string()).collect(),
             arg_keys: vec![None; args.len()],
+            elapsed_ms: None,
+            color: None,
+            arg_colors: vec![None; args.len()],
         }
+    }
+
+    /// Puts the game clock in front of the line.
+    pub fn timed(mut self, elapsed_ms: i64) -> Self {
+        self.elapsed_ms = Some(elapsed_ms);
+        self
+    }
+
+    /// Colours the whole line.
+    pub fn colored(mut self, color: &str) -> Self {
+        self.color = Some(color.to_owned());
+        self
+    }
+
+    /// Colours argument `index`.
+    pub fn with_arg_color(mut self, index: usize, color: &str) -> Self {
+        if let Some(slot) = self.arg_colors.get_mut(index) {
+            *slot = Some(color.to_owned());
+        }
+        self
     }
 
     /// Marks argument `index` as the translation `key` (its English is the argument).
@@ -35,7 +65,8 @@ impl Line {
         self
     }
 
-    /// The English line: each `%s` takes the next argument (left as `%s` when there is none), `%%` is `%`. An argument
+    /// The English line, without the game clock and the colours (a host that shows the line as text gets those from
+    /// the fields): each `%s` takes the next argument (left as `%s` when there is none), `%%` is `%`. An argument
     /// that is a translation key (an item's name) is in brackets, as the original's item names are.
     pub fn render(&self) -> String {
         let mut out = String::new();
@@ -68,6 +99,32 @@ impl Line {
         }
         out
     }
+}
+
+/// The game clock as the original writes it (`Duration.formatHHMMSS`): `h:mm:ss` from an hour on, else `m:ss`.
+pub fn elapsed_clock(millis: i64) -> String {
+    let total = millis.max(0) / 1000;
+    let (hours, minutes, seconds) = (total / 3600, total % 3600 / 60, total % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// A finder's name as `getSymbolText` shows it: the team's symbol before the name, when the team has more than one
+/// player. A one-player team shows its player's head there in the original; the head is not drawn here (PORT-GAP: the
+/// player profile is not built), so the name alone is shown.
+pub fn team_symbol_name(team: &str, name: &str, team_size: usize) -> String {
+    match teams::preset(team) {
+        Some(preset) if team_size != 1 => format!("{} {name}", preset.symbol),
+        _ => name.to_owned(),
+    }
+}
+
+/// The team's colour as a vanilla formatting name in lower case (`RED` is `red`), or `None` for an unknown team.
+pub fn team_color(team: &str) -> Option<String> {
+    teams::preset(team).map(|preset| preset.color.to_lowercase())
 }
 
 /// The boss bar's name (`BossBarController`): `Time Remaining: %s or %s`, the time left and the goal.
@@ -606,6 +663,11 @@ pub fn extend_game_to_all_win(end_when: &str) -> Line {
     Line::new("bingo.world.extend_game_to", "Extend to '%s'", &[end_when])
 }
 
+/// `Extend goal to 2 lines`: the Keep Playing button when a won goal grows (`WorldExtendGoalTo`).
+pub fn extend_goal_to(goal: &str) -> Line {
+    Line::new("bingo.world.extend_goal_to", "Extend goal to %s", &[goal])
+}
+
 /// `All Teams Win`: the name of the end condition `EndWhen::AllWin`.
 pub fn all_teams_win() -> Line {
     Line::new("bingo.options.end_when.all_win", "All Teams Win", &[])
@@ -624,6 +686,11 @@ pub fn vote_starts_next_round() -> Line {
 /// `Out of time!`, the reason when the time limit ran out.
 pub fn out_of_time() -> Line {
     Line::new("bingo.game.end.reason_timer", "Out of time!", &[])
+}
+
+/// `%s completed their card!`, a card won while the game goes on (`GameMessageCompletedCard`).
+pub fn completed_card_message(team: &str) -> Line {
+    Line::new("bingo.game.message.completed_card", "%s completed their card!", &[team])
 }
 
 /// `%s won the card by stalemate.`, a card won while the game goes on (`completed_card_by_stalemate`).
@@ -818,6 +885,54 @@ pub fn already_starting() -> Line {
 /// A start was asked before the lobby world is open.
 pub fn lobby_not_open() -> Line {
     Line::new("bingo.native.lobby_not_open", "The lobby is not open yet, so the game cannot start.", &[])
+}
+
+/// A command that needs Lobby Mode was used in a world without it.
+pub fn needs_lobby_mode() -> Line {
+    Line::new("bingo.native.needs_lobby_mode", "This works only in Lobby Mode, and this world is not in it.", &[])
+}
+
+/// `LobbyModeService.getWarnings`.
+pub fn lobby_warnings() -> [Line; 3] {
+    [
+        Line::new(
+            "bingo.command.lobby.warning1",
+            "Bingo is currently running in survival mode - which will not overwrite your world save.",
+            &[],
+        ),
+        Line::new(
+            "bingo.command.lobby.warning2",
+            "However, turning on 'lobby mode' will DELETE YOUR WORLD FOLDER after each game to start from a fresh seed.",
+            &[],
+        ),
+        Line::new(
+            "bingo.command.lobby.warning3",
+            "There is no way to recover lost data if you enable this setting. Are you sure you want to continue?",
+            &[],
+        ),
+    ]
+}
+
+pub fn lobby_warning_confirm(command: &str) -> Line {
+    Line::new("bingo.command.lobby.warning4", "(run '%s' if you understand this and would like to proceed)", &[command])
+}
+
+pub fn lobby_restarting() -> Line {
+    Line::new("bingo.command.lobby.restarting", "Restarting the server...", &[])
+}
+
+pub fn lobby_must_run(command: &str) -> Line {
+    Line::new("bingo.command.lobby.must_run", "Error: You must run '%s' before this command.", &[command])
+}
+
+/// Lobby Mode could not be turned on; the reason is in the server's log.
+pub fn lobby_not_turned_on() -> Line {
+    Line::new("bingo.native.lobby_not_turned_on", "Lobby Mode could not be turned on. The server log says why.", &[])
+}
+
+/// The server did not take the stop: Lobby Mode begins with its next start.
+pub fn lobby_restart_needed() -> Line {
+    Line::new("bingo.native.lobby_restart_needed", "Restart the server to begin Lobby Mode.", &[])
 }
 
 /// The game did not start. `all_in_lobby` says whether every player was sent back to the lobby: when one was not (a dead

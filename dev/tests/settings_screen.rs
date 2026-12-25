@@ -187,15 +187,16 @@ fn a_slider_shows_its_value_as_a_percentage() {
 
 #[test]
 fn a_sound_volume_is_cut_to_a_percentage_as_kotlin_does() {
-    // The item scored volume is row 508..532, widget (200, 510). At the middle of its track: 0.75, shown "75%".
+    // The item scored volume is row 596..620, widget (200, 598), below the Player Settings category (88 px). At the
+    // middle of its track: 0.75, shown "75%".
     let mut s = SettingsScreen::new();
     let mut config = ClientConfig::default();
-    frame(&mut s, &config, (400, 600));
-    assert!(s.click(&mut config, (275.0, 520.0)));
+    frame(&mut s, &config, (400, 680));
+    assert!(s.click(&mut config, (275.0, 608.0)));
     assert!((config.sound_volume("item_scored") - 0.75).abs() < 1e-4);
     assert_eq!(config.sound_volumes.len(), 1);
-    let draws = frame(&mut s, &config, (400, 600));
-    assert!(has_text(&draws, 266.0, 516.0, "75%")); // 18 px: 200 + 75 - 9
+    let draws = frame(&mut s, &config, (400, 680));
+    assert!(has_text(&draws, 266.0, 604.0, "75%")); // 18 px: 200 + 75 - 9
 }
 
 #[test]
@@ -267,18 +268,18 @@ fn the_card_position_row_asks_for_the_placement_screen_once() {
 
 #[test]
 fn a_test_button_asks_for_its_sound_once() {
-    // The item scored test button is row 532..556, widget (200, 534).
+    // The item scored test button is row 620..644, widget (200, 622).
     let mut s = SettingsScreen::new();
     let mut config = ClientConfig::default();
-    frame(&mut s, &config, (400, 600));
-    assert!(!s.click(&mut config, (275.0, 544.0)));
+    frame(&mut s, &config, (400, 680));
+    assert!(!s.click(&mut config, (275.0, 632.0)));
     assert_eq!(s.take_test_sound(), Some("item_scored"));
     assert_eq!(s.take_test_sound(), None);
 }
 
 #[test]
 fn the_list_scrolls_by_rows_and_stops_at_both_ends() {
-    // At 400 x 300 the list shows 240 px (28 to 268). Its content is 976 px, so it scrolls at most 736.
+    // At 400 x 300 the list shows 240 px (28 to 268). Its content is 1064 px, so it scrolls at most 824.
     let mut s = SettingsScreen::new();
     let config = ClientConfig::default();
     frame(&mut s, &config, (400, 300));
@@ -289,7 +290,7 @@ fn the_list_scrolls_by_rows_and_stops_at_both_ends() {
     assert!(has_text(&draws, 50.0, 67.0, "L:bingo.config.card_overlap"));
     assert!(!texts(&draws).iter().any(|(_, _, t)| t == "L:bingo.config.quick_start_button"));
 
-    // Far past the end: the last sound's test button (content 952) sits at 28 + 952 - 736 = 244, and clicking it asks
+    // Far past the end: the last sound's test button (content 1040) sits at 28 + 1040 - 824 = 244, and clicking it asks
     // for the last sound.
     s.scroll(-1000.0);
     let mut config = config;
@@ -305,12 +306,12 @@ fn the_list_scrolls_by_rows_and_stops_at_both_ends() {
 
 #[test]
 fn a_row_only_draws_and_takes_clicks_when_it_fits_the_list() {
-    // At 400 x 600 the list ends at 568. The item lost header (556..572) is the first row that does not fit.
+    // At 400 x 680 the list ends at 648. The item lost header (644..660) is the first row that does not fit.
     let mut s = SettingsScreen::new();
     let mut config = ClientConfig::default();
-    let draws = frame(&mut s, &config, (400, 600));
+    let draws = frame(&mut s, &config, (400, 680));
     assert!(!texts(&draws).iter().any(|(_, _, t)| t == "L:bingo.sound.item_lost"));
-    // The item scored header (492..508) fits.
+    // The item scored header (580..596) fits.
     assert!(texts(&draws).iter().any(|(_, _, t)| t == "L:bingo.sound.item_scored"));
     // The quick start row is at 44: a click on its widget at (275, 56) flips it.
     assert!(s.click(&mut config, (275.0, 56.0)));

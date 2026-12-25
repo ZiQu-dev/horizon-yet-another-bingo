@@ -12,6 +12,7 @@ use crate::card_draw::{draw_card, team_outlines_shown, translate, truncate_to_wi
 use crate::config::{alignment_xy, card_pos, card_scale, message_scale, ClientConfig};
 use crate::fireworks::{hud_centre, hud_range, Fireworks};
 use crate::message_draw::{draw_messages, MessageView};
+use crate::multi_cards::extra_card_x;
 use crate::ready_draw::draw_ready;
 use crate::channels::{id, Dir, CHANNELS};
 use crate::host::Host;
@@ -229,6 +230,12 @@ impl BingoClient {
     pub fn hides_layer(&self, layer: &str) -> bool {
         let settings = self.state.settings.as_ref().or(self.settings.as_ref());
         layer == SIDEBAR_LAYER && settings.is_some_and(|settings| !settings.scoreboard)
+    }
+
+    /// Whether the start countdown runs, by the last ready packet (`GameStatus.Starting`). The client then does not
+    /// predict a use or an attack that the server cancels (`CountdownController.shouldPreventActions`).
+    pub fn countdown_running(&self) -> bool {
+        self.state.ready.as_ref().is_some_and(|ready| ready.state.status == crate::game::GameStatus::Starting)
     }
 
     /// The original mod's files, loaded by the host from the prepared folder (or why that failed).
@@ -474,6 +481,10 @@ impl BingoClient {
             if let Some(id) = settings.take_test_sound() {
                 host.play_test_sound(id, self.config.sound_volume(id));
             }
+            // A Player Settings row: the server saves the change and answers with the settings (`update_settings`).
+            if let Some((setting, on)) = settings.take_player_change() {
+                host.send_chat(&crate::server::prefs::click_command(setting, on));
+            }
         }
         if self.settings_screen.as_ref().is_some_and(|s| s.is_done()) {
             self.settings_screen = None;
@@ -517,7 +528,11 @@ impl BingoClient {
                 let lang = |k: &str| assets.translate(k);
                 let width_of = |s: &str| host.text_width(s);
                 let view = SettingsView { lang: &lang, text_width: &width_of };
-                let cmds = self.settings_screen.as_mut().map(|s| s.frame(&self.config, (mouse.0 as f64, mouse.1 as f64), gui, &view));
+                let player = self.state.settings.clone().or_else(|| self.settings.clone()).unwrap_or_default();
+                let cmds = self.settings_screen.as_mut().map(|s| {
+                    s.set_player(player);
+                    s.frame(&self.config, (mouse.0 as f64, mouse.1 as f64), gui, &view)
+                });
                 if let Some(cmds) = cmds {
                     run_ui(&cmds, atlas, host);
                 }
@@ -860,6 +875,26 @@ impl BingoClient {
             let commands = draw_messages(&mut self.state.messages, &view);
             let below = card_y + CARD_HEIGHT as f32 * scale * (1.0 - alignment.1 as f32);
             Self::run(host, atlas, translate(commands, card_x.round() as i32, below.round() as i32), true);
+            // `drawHudCards`' other cards, with "Show multiple cards": the cards shown after the selected one, in order.
+            if let (true, Some((window_w, _))) = (self.config.show_multiple_cards, host.gui_size()) {
+                let right_aligned = alignment_xy(self.config.card_alignment).0 > 0;
+                let selected = self.state.selected_card().map(|(k, _)| k.clone());
+                let others: Vec<_> = self.state.cards.iter().filter(|(k, _)| selected.as_ref() != Some(*k)).collect();
+                for (i, (key, card)) in others.into_iter().enumerate() {
+                    let Some(x) = extra_card_x(i, card_x, scale, right_aligned, window_w as f32) else { continue };
+                    let formatting = card.display.team_color.as_deref();
+                    let colors = assets.team_colors(key.as_deref(), formatting);
+                    let team_name = card
+                        .display
+                        .team_name
+                        .as_ref()
+                        .map(|t| flatten(t, &lang))
+                        .map(|name| truncate_to_width(&name, 70, &|s| host.text_width(s)));
+                    let outline = |team: &str| assets.team_colors(Some(team), formatting).outline;
+                    let view = CardView { card, colors: &colors, now_ms: now, show_outlines: team_outlines_shown(self.config.card_team_outlines, true, false, self.state.cards.len()), team_outline: &outline, items: &assets, images: Some(&known), team_name, is_gui: false };
+                    Self::run(host, atlas, place_card(draw_card(&view), x, card_y, scale), false);
+                }
+            }
         }
         if let Some(screen_width) = host.gui_width().filter(|_| shown.ready) {
             let width = |s: &str| host.text_width(s);

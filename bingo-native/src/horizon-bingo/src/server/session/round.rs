@@ -38,6 +38,10 @@ impl Session {
     /// experience, no advancements and no statistics. The original does this on the way into a game and back into the
     /// lobby. The engine's world reset keeps all of this with the player, so it has to be done here.
     pub(super) fn reset_player(&mut self, host: &mut dyn ServerHost, uuid: u128, name: &str) {
+        // The callers ask too: nothing of a player's is ever cleared outside Lobby Mode.
+        if !self.options.lobby_mode {
+            return;
+        }
         for command in [
             format!("clear {name}"),
             format!("effect clear {name}"),
@@ -92,8 +96,11 @@ impl Session {
             if !spread_one(host, first, chunk_x, chunk_z) {
                 host.warn(&format!("bingo: no safe spawn found for the team of {first}"));
             }
-            for mate in &members[1..] {
-                host.command(&format!("tp {} {first}", mate.name));
+            // Every member goes to the team's block plus their own offset (`SpawnService.teleportPlayer`). The block is where
+            // the first one stands, so they are moved last: moved earlier, their offset would add to everyone else's.
+            for member in members[1..].iter().chain(&members[..1]) {
+                let (offset_x, offset_z) = spawn_offset(seed, member.uuid);
+                spawn_at_team_block(host, first, &member.name, offset_x, offset_z);
             }
         }
         // The lobby flow's check that everyone reached the world's spawn would take the teams straight back there.
@@ -122,7 +129,9 @@ impl Session {
             let name = &player.name;
             if host.tagged_items(player.uuid, ELYTRA_TAG) == Some(0) {
                 let item = format!("minecraft:elytra[unbreakable={{}},{ELYTRA_DATA}]");
-                if host.chest_slot_empty(player.uuid) == Some(false) {
+                let worn = host.chest_slot_empty(player.uuid);
+                // Outside Lobby Mode a slot that cannot be read may hold the player's own chestplate.
+                if worn == Some(false) || (worn.is_none() && !self.options.lobby_mode) {
                     host.command(&format!("give {name} {item}"));
                 } else {
                     host.command(&format!("item replace entity {name} armor.chest with {item}"));
@@ -134,11 +143,24 @@ impl Session {
         }
     }
 
+    /// Takes the elytra mode's own items from everyone (`ElytraService.takeElytra`).
+    pub(super) fn take_elytra_gear(&self, host: &mut dyn ServerHost) {
+        for player in host.players() {
+            for tag in ELYTRA_GEAR {
+                host.remove_tagged(player.uuid, tag);
+            }
+        }
+    }
+
     /// A player joins a running game (`PlayerController.updateGameMode` on a join). A team member is back in survival and
     /// out of the lobby (their saved mode may be the countdown's, or the lobby's). One who missed the round's start
     /// begins clean, as a late joiner does. Anyone on no team watches,
     /// and is taken out of the lobby if that is where their saved player is.
+    /// Outside Lobby Mode the player stays as they are.
     pub(super) fn rejoin_round(&mut self, host: &mut dyn ServerHost, player: &Player) {
+        if !self.options.lobby_mode {
+            return;
+        }
         match self.teams.team_of(player.uuid) {
             Some(team) => {
                 host.command(&format!("gamemode survival {}", player.name));
@@ -177,7 +199,9 @@ impl Session {
         let name = player_name(&*host, player);
         self.sync_team(host, player);
         self.missed_start.remove(&player);
-        self.enter_round(host, player, &name, &key);
+        if self.options.lobby_mode {
+            self.enter_round(host, player, &name, &key);
+        }
         self.send_round(host, player);
         self.save_playing(host);
         self.say(texts::joined_team(&name, team_name(&key)))
@@ -212,7 +236,9 @@ impl Session {
             // `updateGameMode(forceReset)`: they keep nothing of the game they left.
             self.reset_player(host, player, &name);
         }
-        host.command(&format!("gamemode spectator {name}"));
+        if self.options.lobby_mode {
+            host.command(&format!("gamemode spectator {name}"));
+        }
         self.send_round(host, player);
         self.save_playing(host);
         "You are now a spectator.".to_string()
@@ -221,6 +247,9 @@ impl Session {
     /// The game mode after a game (`updateGameMode` in POSTGAME): spectator for a client with the card HUD, creative for
     /// any other.
     pub(super) fn postgame_mode(&self, host: &mut dyn ServerHost, uuid: u128, name: &str) {
+        if !self.options.lobby_mode {
+            return;
+        }
         let mode = if self.has_card_hud(uuid) { "spectator" } else { "creative" };
         host.command(&format!("gamemode {mode} {name}"));
     }
@@ -228,6 +257,9 @@ impl Session {
     /// Keep Playing: team players are back in survival and everyone else watches. Nothing they have is taken
     /// (the original does not reset on the way back from POSTGAME).
     pub(super) fn resume_modes(&self, host: &mut dyn ServerHost) {
+        if !self.options.lobby_mode {
+            return;
+        }
         for player in host.players() {
             let mode = if self.teams.team_of(player.uuid).is_some() { "survival" } else { "spectator" };
             host.command(&format!("gamemode {mode} {}", player.name));
@@ -255,6 +287,9 @@ impl Session {
     pub fn on_respawn(&mut self, host: &mut dyn ServerHost, uuid: u128) {
         self.ensure_loaded(host);
         self.night_vision.remove(&uuid);
+        if !self.options.lobby_mode {
+            return;
+        }
         if self.game.status() != GameStatus::Playing || self.rules.keep_inventory || self.teams.team_of(uuid).is_none() {
             return;
         }
@@ -278,6 +313,25 @@ fn leave_lobby(host: &mut dyn ServerHost, uuid: u128) {
 /// spawn (`SpawnService.teleportPlayer`'s forced spawn point).
 pub(super) fn set_spawn_here(host: &mut dyn ServerHost, name: &str) {
     host.command(&format!("execute at {name} run spawnpoint {name} ~ ~ ~"));
+}
+
+/// The offset of one team player inside the team's block, in `[0, 1)` on x and z (`BingoTeam.Player.randomOffset`). It
+/// is drawn from the world's seed and the player, so it is the same each time they are placed.
+fn spawn_offset(seed: u64, uuid: u128) -> (f64, f64) {
+    let mut rng = Rng::new(seed ^ (uuid as u64) ^ ((uuid >> 64) as u64));
+    (rng.next_f64(), rng.next_f64())
+}
+
+/// Teleports a team player to the team's block (where `first` stands, `spreadplayers` centres it on the block) plus their
+/// offset, then makes that block their spawn point (`SpawnService.teleportPlayer`). `execute at` takes the block's
+/// centre, so the offset is taken from the centre: the player lands at the block's corner plus the offset.
+fn spawn_at_team_block(host: &mut dyn ServerHost, first: &str, name: &str, offset_x: f64, offset_z: f64) {
+    host.command(&format!(
+        "execute at {first} run tp {name} ~{:.6} ~ ~{:.6}",
+        offset_x - 0.5,
+        offset_z - 0.5
+    ));
+    set_spawn_here(host, name);
 }
 
 /// Places one player on safe ground in the chunk, or in one of the next ones along x. A host that cannot say whether a

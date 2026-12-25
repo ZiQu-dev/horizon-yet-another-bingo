@@ -4,9 +4,11 @@
 use super::{MOD_ID, guarded, log};
 use horizon_bingo::lobby_world;
 use horizon_bingo::server::chat;
+use horizon_bingo::server::kept_items;
 use horizon_bingo::server::commands::{Command, OP_LEVEL, chat_shortcut, counts_as_operator, parse, requires_op};
 use horizon_bingo::server::game::GameOptions;
 use horizon_bingo::server::host::ServerHost;
+use horizon_bingo::server::lobby_mode;
 use horizon_bingo::server::lobby_scene;
 use horizon_bingo::server::items::{ItemIds, NO_ICONS_NOTE, missing_names_warning};
 use horizon_bingo::server::map_render::{DirtyRect, FileIcons, IconSource, Overlays};
@@ -22,6 +24,7 @@ use mod_api::{
     ConfigFileError, ConfigPath, Flow, GameMode, Identifier, ItemKey, ItemStack, LevelResetError, MenuReplace, PayloadBytes,
     PayloadId, RuntimeGenerator, RuntimeLevel, RuntimeLevelError, ServerTickPhase, StatType, Tag, Text,
 };
+use mod_api::text::TextStyle;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
@@ -39,10 +42,15 @@ const COMMAND: &str = "bingo";
 /// Whether this process is a game client, so any server the mod runs in is its integrated server (set at registration).
 static CLIENT_PROCESS: AtomicBool = AtomicBool::new(false);
 /// The shortcuts a player or the console may type without `bingo`.
-const SHORTCUTS: [&str; 3] = ["join", "ready", "spectator"];
+const SHORTCUTS: [&str; 4] = ["join", "ready", "spectator", "coords"];
 /// The usages the mod registers, each with a line that parses to what it runs. The operator level comes from
 /// `commands::requires_op`, so the rule lives in one place.
-const USAGES: [(&str, &str); 74] = [
+const USAGES: [(&str, &str); 79] = [
+    ("bingo lobby", "lobby"),
+    ("bingo lobby confirm", "lobby confirm"),
+    ("coords", "coords"),
+    ("coords list", "coords list"),
+    ("coords <message:text>", "coords hi"),
     ("bingo unlockrecipes <state:word>", "unlockrecipes on"),
     ("bingo status", "status"),
     ("bingo book", "book"),
@@ -138,9 +146,8 @@ const USAGES: [(&str, &str); 74] = [
 ];
 /// The chest in `player_inventory_slots`' numbers.
 const CHEST_SLOT: u32 = 38;
-/// The slots of an ender chest, and of the main inventory.
+/// The slots of an ender chest.
 const ENDER_CHEST_SLOTS: u32 = 27;
-const MAIN_SLOTS: u32 = 36;
 const KEEP_TAG: &str = "bingo_keep";
 /// The custom data key of the mod's items that never lie on the ground.
 const VANISH_TAG: &str = "bingo_vanish";
@@ -156,8 +163,11 @@ const LOBBY_SPAWN: [f64; 3] = [0.5, 17.0, 1.5];
 const LOBBY_ROTATION: [f32; 2] = [-180.0, 0.0];
 /// Whether the lobby level is still to be opened: set when a server starts, cleared once the engine has the request.
 static LOBBY_TO_OPEN: AtomicBool = AtomicBool::new(false);
-/// Whether the lobby's files were looked at for this server's world (`prepare_lobby_files`). Cleared when a server starts.
-static LOBBY_FILES_DONE: AtomicBool = AtomicBool::new(false);
+/// Whether this server's world is in Lobby Mode, decided once from its save (`decide_mode`). `None` until then, and `None`
+/// counts as no: only a world known to be a lobby world is ever reset.
+static LOBBY_MODE: Mutex<Option<bool>> = Mutex::new(None);
+/// `/bingo lobby confirm` turned Lobby Mode on: the server is asked to stop at the end of the tick.
+static STOP_WANTED: AtomicBool = AtomicBool::new(false);
 /// The overworld the reset makes, and the staging place the players wait in there until its spawn is known: high above
 /// the terrain, so the wait is spent in the air, not on the ground.
 const OVERWORLD: &str = "minecraft:overworld";
@@ -165,6 +175,8 @@ const STAGING_POS: [f64; 3] = [0.5, 150.0, 0.5];
 /// Votes typed in chat (`vote lobby` and the rest) during Postgame, with the player who typed each. The chat hook has no
 /// host and a vote needs one, so they run on the next server tick, in order.
 static CHAT_VOTES: Mutex<Vec<(u128, Command)>> = Mutex::new(Vec::new());
+/// Kept items (the lobby book) that a player's death took out of the drops, with the player: given back on respawn.
+static KEPT_FOR_RESPAWN: Mutex<Vec<(u128, ItemStack)>> = Mutex::new(Vec::new());
 /// Console commands the session asked for (`ServerHost::command`), run after the session's tick.
 static COMMANDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The lobby menus open now, by player and window (`bingo menu`). Only the mod's menu is in here.
@@ -182,6 +194,43 @@ static TEAM_CHAT: Mutex<Vec<(u128, String)>> = Mutex::new(Vec::new());
 /// The sidebar as last shown on the server (`sidebar::Shown`).
 static SIDEBAR: Mutex<Shown> = Mutex::new(Shown::new());
 
+/// Whether this server's world is in Lobby Mode.
+pub(crate) fn lobby_mode() -> bool {
+    *LOBBY_MODE.lock().unwrap_or_else(PoisonError::into_inner) == Some(true)
+}
+
+/// Decides the mode from the open world's save (`lobby_world::is_lobby_world`), once per server start. Every server hook
+/// that needs the session asks first, so no session is used before. It reads the save and never writes to it.
+fn decide_mode(host: &dyn mod_api::ServerHost) {
+    let mut mode = LOBBY_MODE.lock().unwrap_or_else(PoisonError::into_inner);
+    if mode.is_some() {
+        return;
+    }
+    let Some(world) = host.world_dir() else { return };
+    let lobby = lobby_world::is_lobby_world(&world);
+    *mode = Some(lobby);
+    // Let go before the session's lock: a running session asks for the mode while it holds its own.
+    drop(mode);
+    // A session made before the world was known is not in Lobby Mode; nothing has been played in it.
+    *SESSION.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    ::log::info!("bingo: Lobby Mode is {} for {}", if lobby { "on" } else { "off" }, world.display());
+}
+
+/// The adapter's own guard, apart from the session's: true, with a line in the log, when the world is not in Lobby Mode.
+/// Every call that could move a player, clear something of theirs or change the world asks it.
+fn refused_outside_lobby(what: &str) -> bool {
+    let refused = !lobby_mode();
+    if refused {
+        warn_line(&format!("bingo: refused outside Lobby Mode: {what}"));
+    }
+    refused
+}
+
+/// The same guard for a console command (`lobby_mode::command_allowed`).
+fn refused_command(line: &str) -> bool {
+    !lobby_mode() && !lobby_mode::command_allowed(line) && refused_outside_lobby(line)
+}
+
 /// A session that starts from the clock's time, with the default game options.
 fn new_session() -> Session {
     let seed = SystemTime::now()
@@ -193,6 +242,7 @@ fn new_session() -> Session {
         ready: ReadyOptions::default(),
         // Teams start `rules.spawn_distance` chunks apart (the original's default is 25) within 1000 blocks of the origin.
         spread: Some((0, 1000)),
+        lobby_mode: lobby_mode(),
         ..SessionOptions::default()
     });
     if let Some(pool) = CARD_POOL.get() {
@@ -240,6 +290,13 @@ fn with_session<T>(f: impl FnOnce(&mut Session) -> T) -> T {
     f(guard.get_or_insert_with(new_session))
 }
 
+/// Whether the start locks the players' actions on this server (`Session::prevents_actions`). No session yet means no
+/// game, so nothing is locked; the session is not made here.
+pub fn prevents_actions() -> bool {
+    guarded("prevents actions", || SESSION.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(Session::prevents_actions))
+        .unwrap_or(false)
+}
+
 /// A new server (a world opens): the old game and its players belong to the previous world.
 pub fn server_about_to_start() {
     *SESSION.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -248,7 +305,8 @@ pub fn server_about_to_start() {
     *SIDEBAR.lock().unwrap_or_else(PoisonError::into_inner) = Shown::new();
     super::lobby_scene::server_about_to_start();
     LOBBY_TO_OPEN.store(true, Ordering::Relaxed);
-    LOBBY_FILES_DONE.store(false, Ordering::Relaxed);
+    *LOBBY_MODE.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    STOP_WANTED.store(false, Ordering::Relaxed);
     COMMANDS
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -415,6 +473,9 @@ impl ServerHost for ServerAdapter<'_> {
     }
 
     fn command(&mut self, line: &str) {
+        if refused_command(line) {
+            return;
+        }
         let mut queue = COMMANDS.lock().unwrap_or_else(PoisonError::into_inner);
         if queue.len() < COMMAND_QUEUE_MAX {
             queue.push(line.to_owned());
@@ -426,8 +487,22 @@ impl ServerHost for ServerAdapter<'_> {
     }
 
     fn command_result(&mut self, line: &str) -> Option<i32> {
+        if refused_command(line) {
+            return Some(0);
+        }
         // Run at once. 1 for a command that worked, 0 for one that failed: the count itself is not read.
         Some(i32::from(self.host.commands().run_command_with_output(line).success))
+    }
+
+    fn show_dialog(&mut self, player: u128, dialog: &horizon_bingo::nbt::Nbt) -> bool {
+        // A dialog is a compound: the API takes it as one.
+        let Tag::Compound(compound) = super::nbt_tag::to_tag(dialog) else {
+            return false;
+        };
+        match self.host.player(player) {
+            Some(handle) => handle.show_dialog(&mut *self.host, &compound),
+            None => false,
+        }
     }
 
     fn effect_duration(&self, player: u128, effect: &str) -> Option<Option<i32>> {
@@ -440,6 +515,10 @@ impl ServerHost for ServerAdapter<'_> {
     }
 
     fn remove_tagged(&mut self, player: u128, tag: &str) {
+        // Only the mod's own items carry its tags, so this may run in any world.
+        if !tag.starts_with("bingo_") {
+            return;
+        }
         let Some(handle) = self.host.player(player) else { return };
         let Some(slots) = handle.inventory_slots(&*self.host) else { return };
         for (slot, _) in slots.iter().filter(|(_, stack)| carries_tag(stack, tag)) {
@@ -450,6 +529,9 @@ impl ServerHost for ServerAdapter<'_> {
     }
 
     fn set_game_rule(&mut self, rule: &str, value: bool) {
+        if refused_outside_lobby(rule) {
+            return;
+        }
         // The overworld's own setter (`GameRules.set`). The `gamerule` command refuses a rule that already has the
         // value, so it failed for the defaults (`pvp true`, `keep_inventory false`); the setter does not. Without an
         // open overworld, or for a rule it refuses, the command is queued as before.
@@ -459,6 +541,43 @@ impl ServerHost for ServerAdapter<'_> {
         });
         if !set {
             self.command(&format!("gamerule {rule} {value}"));
+        }
+    }
+
+    fn game_rule_bool(&self, rule: &str) -> Option<bool> {
+        // The server-wide store (`GameRules`), the same one the level's setter writes.
+        match self.host.game_rule(rule) {
+            Ok(mod_api::GameRuleValue::Bool(value)) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn player_block(&self, player: u128) -> Option<([i32; 3], String)> {
+        let host: &dyn mod_api::ServerHost = &*self.host;
+        let player = host.player(player)?;
+        let pos = player.entity().position(host)?;
+        let dimension = player.dimension(host)?.to_string();
+        Some((pos.map(|c| c.floor() as i32), dimension))
+    }
+
+    fn is_dedicated_server(&self) -> bool {
+        !CLIENT_PROCESS.load(Ordering::Relaxed)
+    }
+
+    fn turn_on_lobby_mode(&mut self) -> bool {
+        let Some(world) = self.host.world_dir().filter(|_| self.is_dedicated_server()) else {
+            return false;
+        };
+        match lobby_world::turn_on_lobby_mode(&assets_dir(&*self.host).join("lobby_world"), &world) {
+            Ok(_) => {
+                warn_line(&format!("bingo: Lobby Mode begins at the next server start for {}", world.display()));
+                STOP_WANTED.store(true, Ordering::Relaxed);
+                true
+            }
+            Err(error) => {
+                warn_line(&format!("bingo: Lobby Mode was not turned on for {}: {error}", world.display()));
+                false
+            }
         }
     }
 
@@ -487,6 +606,9 @@ impl ServerHost for ServerAdapter<'_> {
     }
 
     fn clear_ender_chest(&mut self, player: u128) {
+        if refused_outside_lobby("clear an ender chest") {
+            return;
+        }
         let Some(handle) = self.host.player(player) else { return };
         for slot in 0..ENDER_CHEST_SLOTS {
             if handle.set_ender_chest_slot(&mut *self.host, slot, None).is_err() {
@@ -497,6 +619,9 @@ impl ServerHost for ServerAdapter<'_> {
     }
 
     fn reset_stats(&mut self, player: u128) {
+        if refused_outside_lobby("reset statistics") {
+            return;
+        }
         let done = self
             .host
             .player(player)
@@ -507,6 +632,9 @@ impl ServerHost for ServerAdapter<'_> {
     }
 
     fn clear_advancements(&mut self, player: u128, name: &str) {
+        if refused_outside_lobby("clear advancements") {
+            return;
+        }
         load_advancements(self);
         ADVANCEMENTS_DONE
             .lock()
@@ -753,6 +881,13 @@ impl WorldPort for ServerAdapter<'_> {
     }
 
     fn reset_vanilla(&mut self, seed: u64) -> Result<(), ResetRefusal> {
+        // This erases the overworld, the Nether and the End, so the save itself is read again here, whatever the session
+        // and the mode decided at the start say.
+        let lobby_save = self.host.world_dir().is_some_and(|world| lobby_world::is_lobby_world(&world));
+        if refused_outside_lobby("reset the vanilla worlds") || !lobby_save {
+            warn_line("bingo: the vanilla worlds were NOT reset: this save is not a lobby world");
+            return Err(ResetRefusal::NotPermitted);
+        }
         self.host
             .runtime_levels()
             .reset_vanilla(seed as i64)
@@ -767,14 +902,23 @@ impl WorldPort for ServerAdapter<'_> {
     }
 
     fn teleport_all_to_lobby(&mut self) -> bool {
+        if refused_outside_lobby("teleport to the lobby") {
+            return false;
+        }
         teleport_all(&mut *self.host, LOBBY_LEVEL, LOBBY_SPAWN, Some(LOBBY_ROTATION))
     }
 
     fn teleport_to_lobby(&mut self, player: u128) -> bool {
+        if refused_outside_lobby("teleport to the lobby") {
+            return false;
+        }
         teleport_one(&mut *self.host, player, LOBBY_LEVEL, LOBBY_SPAWN, Some(LOBBY_ROTATION))
     }
 
     fn teleport_all_to_staging(&mut self) -> bool {
+        if refused_outside_lobby("teleport to the staging place") {
+            return false;
+        }
         teleport_all(&mut *self.host, OVERWORLD, STAGING_POS, None)
     }
 
@@ -783,6 +927,9 @@ impl WorldPort for ServerAdapter<'_> {
     }
 
     fn teleport_all_to_overworld_spawn(&mut self) -> bool {
+        if refused_outside_lobby("teleport to the spawn") {
+            return false;
+        }
         let Some((pos, rotation)) = overworld_spawn(&*self.host) else {
             return false;
         };
@@ -790,6 +937,9 @@ impl WorldPort for ServerAdapter<'_> {
     }
 
     fn teleport_to_overworld_spawn(&mut self, player: u128) -> bool {
+        if refused_outside_lobby("teleport to the spawn") {
+            return false;
+        }
         let Some((pos, rotation)) = overworld_spawn(&*self.host) else {
             return false;
         };
@@ -808,6 +958,9 @@ impl WorldPort for ServerAdapter<'_> {
     }
 
     fn set_player_mode(&mut self, player: u128, mode: Mode) -> bool {
+        if refused_outside_lobby("set a game mode") {
+            return false;
+        }
         let Some(player) = self.host.player(player) else {
             return false;
         };
@@ -907,47 +1060,12 @@ fn warn_line(line: &str) {
     log(line);
 }
 
-/// Makes the lobby's files ready in the world, once per server start and before the lobby opens: the lobby's dimension
-/// (`dimensions/bingo/lobby`) and the datapack (`datapacks/bingo`) are copied from the assets when the world does not
-/// have them (`lobby_world::install_into_world`). Nothing that exists is overwritten. Returns false while the world is
-/// not open yet, so the next tick asks again.
-fn prepare_lobby_files(host: &dyn mod_api::ServerHost) -> bool {
-    let Some(world) = host.world_dir() else {
-        return false;
-    };
-    let template = assets_dir(host).join("lobby_world");
-    if !template.is_dir() {
-        warn_line(&format!(
-            "bingo: no lobby world in {}: the lobby will be empty",
-            template.display()
-        ));
-        return true;
-    }
-    match lobby_world::install_into_world(&template, &world) {
-        Ok(parts) => {
-            log(&format!(
-                "bingo: lobby world in {}: dimension {:?}, datapack {:?}",
-                world.display(),
-                parts.dimension,
-                parts.datapack
-            ));
-            if parts.datapack == lobby_world::Part::Copied {
-                log("bingo: the datapack bingo was copied into the world; it applies after the next server restart");
-            }
-        }
-        Err(error) => warn_line(&format!("bingo: the lobby world was not copied into {}: {error}", world.display())),
-    }
-    true
-}
-
 /// Asks the engine for the lobby level once per server start. A request the engine refuses for now (no world yet) is
-/// asked again on the next tick; `AlreadyOpen` means the level is there. The lobby's files come first.
+/// asked again on the next tick; `AlreadyOpen` means the level is there. Only a lobby world has a lobby to open: nothing is
+/// copied into any other world here.
 fn open_lobby(host: &mut dyn mod_api::ServerHost) {
-    if !LOBBY_TO_OPEN.load(Ordering::Relaxed) {
+    if !lobby_mode() || !LOBBY_TO_OPEN.load(Ordering::Relaxed) {
         return;
-    }
-    if !LOBBY_FILES_DONE.load(Ordering::Relaxed) && prepare_lobby_files(&*host) {
-        LOBBY_FILES_DONE.store(true, Ordering::Relaxed);
     }
     let level = RuntimeLevel::new("minecraft:overworld", RuntimeGenerator::Void, 0);
     match host.runtime_levels().open(LOBBY_LEVEL, level) {
@@ -962,6 +1080,9 @@ fn open_lobby(host: &mut dyn mod_api::ServerHost) {
 
 /// The engine's `levels_reset` hook: the vanilla worlds are new, so the lobby flow's start can finish.
 pub fn levels_reset(host: &mut dyn mod_api::ServerHost) {
+    if !lobby_mode() {
+        return;
+    }
     guarded("levels reset", || {
         with_session(|s| s.levels_reset(&mut ServerAdapter { host: &mut *host }))
     });
@@ -1043,15 +1164,41 @@ fn translated(line: &Line) -> Text {
         .args
         .iter()
         .zip(line.arg_keys.iter())
-        .map(|(arg, key)| match key {
-            // An item's name: the client's translation of its key, in brackets as the original shows it.
-            Some(key) => Text::literal("[")
-                .append(Text::translate(key.as_str(), Vec::new()))
-                .append(Text::literal("]")),
-            None => Text::literal(arg.as_str()),
+        .enumerate()
+        .map(|(index, (arg, key))| {
+            let text = match key {
+                // An item's name: the client's translation of its key, in brackets as the original shows it.
+                Some(key) => Text::literal("[")
+                    .append(Text::translate(key.as_str(), Vec::new()))
+                    .append(Text::literal("]")),
+                None => Text::literal(arg.as_str()),
+            };
+            match line.arg_colors.get(index).cloned().flatten() {
+                Some(color) => styled(text, &color),
+                None => text,
+            }
         })
         .collect();
-    Text::translate(line.key, args)
+    let text = Text::translate(line.key, args);
+    let text = match &line.color {
+        Some(color) => styled(text, color),
+        None => text,
+    };
+    match line.elapsed_ms {
+        // `formatWithTime`: the game clock in gray brackets, a space, then the message.
+        Some(elapsed_ms) => Text::literal("")
+            .append(styled(Text::literal(format!("[{}]", texts::elapsed_clock(elapsed_ms))), "gray"))
+            .append(Text::literal(" "))
+            .append(text),
+        None => text,
+    }
+}
+
+/// The text in one colour (a vanilla formatting name in lower case); its children inherit it.
+fn styled(text: Text, color: &str) -> Text {
+    let mut style = TextStyle::default();
+    style.color = Some(color.to_owned());
+    text.with_style(style)
 }
 
 /// The item names, loaded on the first use: BINGO_ASSETS, else the mod's data folder, as the client reads them.
@@ -1114,6 +1261,7 @@ pub fn server_tick(host: &mut dyn mod_api::ServerHost, phase: ServerTickPhase) {
     if !matches!(phase, ServerTickPhase::ServerTickStart { .. }) {
         return;
     }
+    decide_mode(&*host);
     open_lobby(&mut *host);
     // The item names are read on the first tick, so a missing file is reported when the server starts.
     let _ = item_ids(&*host);
@@ -1133,6 +1281,19 @@ pub fn server_tick(host: &mut dyn mod_api::ServerHost, phase: ServerTickPhase) {
     guarded("bingo lobby clicks", || super::lobby_scene::tick(&mut *host));
     // Outside the session's lock: a console command may run hooks that reach the session again.
     guarded("bingo console commands", || run_queued_commands(&mut *host));
+    if STOP_WANTED.swap(false, Ordering::Relaxed) {
+        guarded("bingo lobby mode stop", || stop_server(&mut *host));
+    }
+}
+
+/// Stops the dedicated server as its console's `stop` does (`server.stop` in `LobbyModeService`). A server that does not
+/// take it is to be restarted by its operator, who is told so.
+fn stop_server(host: &mut dyn mod_api::ServerHost) {
+    let result = host.commands().run_console_command("stop");
+    if !result.success {
+        warn_line(&format!("bingo: the server did not stop, restart it to begin Lobby Mode: {}", result.feedback.join(" ")));
+        let _ = host.messages().broadcast(translated(&texts::lobby_restart_needed()));
+    }
 }
 
 /// Runs the chat votes queued since the last tick, in the order they were typed; each voter is told the answer, as a
@@ -1210,9 +1371,14 @@ fn run_team_chat(host: &mut dyn mod_api::ServerHost) {
 /// Shows the sidebar as the session says it should be (`sidebar::Shown` sends only the changes).
 fn update_sidebar(host: &mut dyn mod_api::ServerHost) {
     let players = ServerAdapter { host: &mut *host }.players();
-    let rows = with_session(|s| s.sidebar_rows(&players));
+    let (rows, colors) = with_session(|s| (s.sidebar_rows(&players), s.sidebar_colors()));
     let mut shown = SIDEBAR.lock().unwrap_or_else(PoisonError::into_inner);
-    shown.update(&mut ServerAdapter { host: &mut *host }, rows);
+    let mut adapter = ServerAdapter { host: &mut *host };
+    if lobby_mode() {
+        shown.update(&mut adapter, rows);
+    } else {
+        shown.update_for_teams(&mut adapter, rows, &colors);
+    }
 }
 
 /// Runs the console commands queued since the last tick, in order; a failed one is logged.
@@ -1230,8 +1396,23 @@ pub fn player_logged_in(host: &mut dyn mod_api::ServerHost, uuid: u128, name: &s
         uuid,
         name: name.to_owned(),
     };
+    decide_mode(&*host);
     guarded("player logged in", || {
         with_session(|s| s.on_join(&mut ServerAdapter { host: &mut *host }, &player))
+    });
+    // The original's `LobbyModeController` join hint, never in a lobby world. A world whose mode is not known gets none. Dedicated and single player differ in the hint's text, not in who gets it.
+    guarded("join hint", || {
+        let operator = is_op(&*host, uuid);
+        let kind = if CLIENT_PROCESS.load(Ordering::Relaxed) {
+            horizon_bingo::server::join_hint::Kind::Singleplayer
+        } else {
+            horizon_bingo::server::join_hint::Kind::Dedicated
+        };
+        with_session(|s| {
+            if s.wants_lobby_prompt(uuid, operator) {
+                horizon_bingo::server::join_hint::send(&mut ServerAdapter { host: &mut *host }, &player, kind);
+            }
+        })
     });
 }
 
@@ -1258,12 +1439,11 @@ pub fn tossed_item_vanishes(host: &mut dyn mod_api::ServerHost, uuid: u128, item
         };
         if carries_tag(&stack, KEEP_TAG) {
             if let Some(player) = host.player(uuid) {
-                // Only with a free slot: what does not fit would be tossed again, back into this hook.
-                let room = player.inventory_slots(&*host).is_some_and(|slots| {
-                    slots.iter().filter(|(slot, _)| *slot < MAIN_SLOTS).count() < MAIN_SLOTS as usize
-                });
-                if room && player.give_stack(host, stack).is_err() {
-                    log(&format!("bingo: a kept item of {uuid:032x} not given back"));
+                // `addPickBlock`: the stack goes to the hotbar slot the player holds (the main hand was emptied by the drop).
+                let placed = player.inventory_slots(&*host).zip(player.selected_slot(&*host));
+                if let Some((slots, held)) = placed {
+                    let slot = kept_items::toss_slot(held, &occupied_slots(&slots));
+                    give_kept(host, uuid, player, slot, stack);
                 }
             }
         }
@@ -1272,9 +1452,46 @@ pub fn tossed_item_vanishes(host: &mut dyn mod_api::ServerHost, uuid: u128, item
     .unwrap_or(false)
 }
 
-/// Takes the mod's vanishing items out of what a dying player drops.
-pub fn remove_vanishing_drops(drops: &mut Vec<mod_api::ItemDrop>) {
-    drops.retain(|drop| !carries_tag(&drop.stack, VANISH_TAG));
+/// The inventory slots that hold an item, as `kept_items` reads them.
+fn occupied_slots(slots: &[(u32, ItemStack)]) -> [bool; kept_items::INVENTORY_SLOTS] {
+    let mut occupied = [false; kept_items::INVENTORY_SLOTS];
+    for (slot, _) in slots {
+        if let Some(taken) = occupied.get_mut(*slot as usize) {
+            *taken = true;
+        }
+    }
+    occupied
+}
+
+/// Puts a kept stack into inventory `slot`; without a slot the stack is lost, as the original loses it.
+fn give_kept(
+    host: &mut dyn mod_api::ServerHost,
+    uuid: u128,
+    player: mod_api::PlayerRef,
+    slot: Option<usize>,
+    stack: ItemStack,
+) {
+    match slot {
+        Some(slot) if player.set_inventory_slot(&mut *host, slot as u32, Some(stack)).is_ok() => {}
+        Some(_) => log(&format!("bingo: a kept item of {uuid:032x} not given back")),
+        None => log(&format!("bingo: a kept item of {uuid:032x} has no free slot and is lost")),
+    }
+}
+
+/// Takes the mod's vanishing items out of what a dying player drops. A kept one (the lobby book) waits for the player's
+/// respawn, which gives it back (`dropPlayerItem`'s fallback `Inventory.add`).
+pub fn remove_vanishing_drops(player: Option<u128>, drops: &mut Vec<mod_api::ItemDrop>) {
+    let mut rest = Vec::with_capacity(drops.len());
+    let mut kept = Vec::new();
+    for drop in drops.drain(..) {
+        if !carries_tag(&drop.stack, VANISH_TAG) {
+            rest.push(drop);
+        } else if let (true, Some(uuid)) = (carries_tag(&drop.stack, KEEP_TAG), player) {
+            kept.push((uuid, drop.stack));
+        }
+    }
+    *drops = rest;
+    KEPT_FOR_RESPAWN.lock().unwrap_or_else(PoisonError::into_inner).extend(kept);
 }
 
 /// A player came back after a death.
@@ -1282,6 +1499,24 @@ pub fn player_respawned(host: &mut dyn mod_api::ServerHost, uuid: u128) {
     guarded("player respawned", || {
         with_session(|s| s.on_respawn(&mut ServerAdapter { host: &mut *host }, uuid))
     });
+    give_back_kept(host, uuid);
+}
+
+/// Gives a respawned player back the kept items their death took out of the drops (the first free slot, as `add`).
+fn give_back_kept(host: &mut dyn mod_api::ServerHost, uuid: u128) {
+    let mine: Vec<ItemStack> = {
+        let mut kept = KEPT_FOR_RESPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mine, rest): (Vec<_>, Vec<_>) = kept.drain(..).partition(|(owner, _)| *owner == uuid);
+        *kept = rest;
+        mine.into_iter().map(|(_, stack)| stack).collect()
+    };
+    for stack in mine {
+        let Some(player) = host.player(uuid) else { return };
+        let slot = player
+            .inventory_slots(&*host)
+            .and_then(|slots| kept_items::first_free(&occupied_slots(&slots)));
+        give_kept(host, uuid, player, slot, stack);
+    }
 }
 
 /// Server ticks between two reads of the players' inventories: a quarter of a second.
@@ -1468,10 +1703,18 @@ fn session_line(command: &str) -> Option<String> {
 }
 
 /// A `bingo ...` command, or a shortcut, typed on the dedicated server's console; the answer goes to the console.
-pub fn perform_console_command(host: &mut dyn mod_api::ServerHost, command: &str) -> Flow {
+///
+/// `console` is false for a command block or a function: those may not turn Lobby Mode on (the original reads the
+/// executor's own uuid, which they do not have).
+pub fn perform_console_command(host: &mut dyn mod_api::ServerHost, command: &str, console: bool) -> Flow {
     let Some(line) = session_line(command) else {
         return Flow::Continue;
     };
+    decide_mode(&*host);
+    if !console && matches!(parse(&line), Ok(Command::Lobby | Command::LobbyConfirm)) {
+        warn_line("bingo: `bingo lobby` is for a player or the server's console, not a command block or a function");
+        return Flow::Cancel;
+    }
     let reply = guarded("bingo console command", || {
         with_session(|s| s.command(&mut ServerAdapter { host: &mut *host }, None, &line))
     });
@@ -1497,6 +1740,7 @@ pub fn perform_command(host: &mut dyn mod_api::ServerHost, uuid: u128, command: 
     let Some(line) = session_line(command) else {
         return Flow::Continue;
     };
+    decide_mode(&*host);
     // `bingo menu` opens a chest, which only the host can do: any player may open it.
     if line.eq_ignore_ascii_case("menu") {
         open_lobby_menu(host, uuid);
@@ -1593,9 +1837,24 @@ fn open_lobby_page(host: &mut dyn mod_api::ServerHost, uuid: u128, page: Page) {
     }
 }
 
+/// Sends a lobby tooltip (`tooltip_v2`, its encoded packet) to a player.
+pub(crate) fn send_tooltip(host: &mut dyn mod_api::ServerHost, player: u128, payload: Vec<u8>) {
+    ServerAdapter { host: &mut *host }.send(player, "tooltip_v2", payload);
+}
+
 /// What the lobby panel's live tiles show now: the rules the tiles read, and the players online out of `max_players`.
 pub(crate) fn panel_state(players: usize, max_players: u32) -> lobby_scene::PanelState {
     with_session(|s| s.panel_state(players, max_players))
+}
+
+/// The lobby stats panel's numbers of a player, from the history, the month counted from `now_ms`.
+pub(crate) fn lobby_stats(uuid: u128, now_ms: i64) -> horizon_bingo::server::stats_panel::Summary {
+    with_session(|s| s.lobby_stats(uuid, now_ms))
+}
+
+/// Whether no game has started yet: the lobby stats panel shows only then.
+pub(crate) fn is_pregame() -> bool {
+    with_session(|s| s.is_pregame())
 }
 
 /// A click on a slot of the menu's root page from the lobby panel (start, reroll, auto shuffle, the team count, shuffle,
@@ -1734,6 +1993,19 @@ pub fn menu_clicked(
         Outcome::Nothing => {}
         Outcome::Show(next) => {
             show_lobby_page(host, uuid, window, next);
+        }
+        // A tier stepper whose counts add up to the card's squares: `difficulty` runs, then the draft page stays.
+        Outcome::Commit { page, line } => {
+            let reply = guarded("bingo menu command", || {
+                with_session(|s| {
+                    s.button_command(&mut ServerAdapter { host: &mut *host }, uuid, &line)
+                })
+            })
+            .unwrap_or_default();
+            if !reply.is_empty() {
+                tell_player(host, uuid, Text::literal(reply));
+            }
+            show_lobby_page(host, uuid, window, page);
         }
         Outcome::Close => {
             LOBBY_MENUS
