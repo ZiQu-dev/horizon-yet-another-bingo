@@ -65,8 +65,8 @@ impl Line {
         self
     }
 
-    /// The English line, without the game clock and the colours (a host that shows the line as text gets those from the
-/// fields): each `%s` takes the next argument (left as `%s` when there is none), `%%` is `%`. An argument
+    /// The English line, without the game clock and the colours (a host that shows the line as text gets those from
+    /// the fields): each `%s` takes the next argument (left as `%s` when there is none), `%%` is `%`. An argument
     /// that is a translation key (an item's name) is in brackets, as the original's item names are.
     pub fn render(&self) -> String {
         let mut out = String::new();

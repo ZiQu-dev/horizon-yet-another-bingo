@@ -3154,7 +3154,8 @@ impl Session {
         for (square, key) in &keys {
             let (label, label_key) = square_label(&squares[*square].objective, key, &*host);
             let (shown, hidden) = if claimed.contains(square) {
-                (texts::objective_captured(&texts::team_symbol_name(team, &name, self.teams.members(team).len()), &label), texts::hidden_item_captured(&texts::team_symbol_name(team, &name, self.teams.members(team).len())))
+                let finder = texts::team_symbol_name(team, &name, self.teams.members(team).len());
+                (texts::objective_captured(&finder, &label), texts::hidden_item_captured(&finder))
             } else {
                 (texts::item_lost(team_name(team), &label, String::new()), texts::hidden_item_lost(team_name(team)))
             };
