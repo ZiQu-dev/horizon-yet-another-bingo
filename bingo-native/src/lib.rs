@@ -16,7 +16,8 @@ use mod_api::{
     RegisterCommandsEvent, Registrar, RegistrationContext, RunModCommandEvent, ScreenKeyPressedPreEvent,
     ScreenMouseButtonPressedPreEvent, ScreenMouseButtonReleasedPreEvent, ScreenMouseDraggedPreEvent,
     ScreenMouseScrolledPreEvent, ScreenRenderPostEvent, ServerAboutToStartEvent, ServerChatEvent, ServerHost, ServerStoppingEvent, ServerTickEvent,
-    EntityRef, HostSide, RightClickBlockEvent, HudMode, Identifier, ItemKey, LevelsResetEvent, SoundPlay, Text,
+    AttackEntityEvent, EntityInteractEvent, EntityRef, HostSide, HudMode, Identifier, InteractionResult, ItemKey,
+    LevelsResetEvent, RightClickBlockEvent, RightClickItemEvent, SoundPlay, Text,
 };
 use std::{
     collections::HashMap,
@@ -25,6 +26,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+mod countdown_lock;
 mod lobby_scene;
 mod server;
 mod title_button;
@@ -965,6 +967,10 @@ impl Hooks for Mod {
     /// A right click on the lobby's menu signs or a team pad (server side, main hand): opens the menu or joins the team.
     fn right_click_block(&self, host: HostSide<'_>, event: &mut RightClickBlockEvent<'_>) -> Flow {
         let _ = host;
+        if countdown_lock::locked(self) {
+            *event.cancellation_result = InteractionResult::Fail;
+            return Flow::Cancel;
+        }
         let mut result = *event.cancellation_result;
         let flow = lobby_scene::right_click_block(event.click, &mut result);
         *event.cancellation_result = result;
@@ -973,5 +979,21 @@ impl Hooks for Mod {
 
     fn menu_closed(&self, _host: &mut dyn ServerHost, event: &mut MenuClosedEvent) {
         server::menu_closed(event.uuid, event.window);
+    }
+
+    /// `PlayerInteractEvent.RightClickItem`: the use of an item (in the air, or on a block that let it through) does
+    /// nothing while the start locks the actions.
+    fn right_click_item(&self, _host: HostSide<'_>, _event: &mut RightClickItemEvent<'_>) -> Flow {
+        if countdown_lock::locked(self) { Flow::Cancel } else { Flow::Continue }
+    }
+
+    /// `PlayerInteractEvent.EntityInteract`: a right click on a mob fails while the start locks the actions.
+    fn entity_interact(&self, _host: HostSide<'_>, _event: &mut EntityInteractEvent<'_>) -> Option<InteractionResult> {
+        countdown_lock::locked(self).then_some(InteractionResult::Fail)
+    }
+
+    /// `AttackEntityEvent`, server side: the blow does nothing while the start locks the actions.
+    fn attack_entity(&self, _host: &mut dyn ServerHost, _event: &mut AttackEntityEvent<'_>) -> Flow {
+        if countdown_lock::locked(self) { Flow::Cancel } else { Flow::Continue }
     }
 }
