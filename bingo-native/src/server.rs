@@ -1507,6 +1507,10 @@ pub fn custom_payload_from_client(
     let Some(path) = channel.strip_prefix(CHANNEL_PREFIX) else {
         return;
     };
+    if path == horizon_bingo::server::lobby_scene::TILE_CLICK_PATH {
+        guarded("lobby tile click", || super::lobby_scene::queue_tile_click(host, uuid, data));
+        return;
+    }
     guarded("custom payload", || {
         with_session(|s| s.on_packet(&mut ServerAdapter { host: &mut *host }, uuid, path, data));
     });
@@ -1673,6 +1677,16 @@ fn open_lobby_page(host: &mut dyn mod_api::ServerHost, uuid: u128, page: Page) {
             Text::literal("The menu could not be opened.".to_string()),
         ),
     }
+}
+
+/// Whether the round is still in its pregame, the time the lobby's panel and its tooltips are shown.
+pub(crate) fn lobby_pregame() -> bool {
+    with_session(|s| s.is_pregame())
+}
+
+/// Sends a lobby tooltip (`tooltip_v2`, its encoded packet) to a player.
+pub(crate) fn send_tooltip(host: &mut dyn mod_api::ServerHost, player: u128, payload: Vec<u8>) {
+    ServerAdapter { host: &mut *host }.send(player, "tooltip_v2", payload);
 }
 
 /// What the lobby panel's live tiles show now: the rules the tiles read, and the players online out of `max_players`.

@@ -703,6 +703,10 @@ impl Hooks for Mod {
                 channels.play_raw(PayloadId(name), None);
             }
         }
+        // A client's click on a panel tile's interaction entity: the server takes the sender from the payload.
+        let tile_click = horizon_bingo::channels::id(horizon_bingo::server::lobby_scene::TILE_CLICK_PATH);
+        let handler: Arc<dyn IPayloadHandler> = Arc::new(ServerChannel { channel: tile_click.clone() });
+        channels.optional().play_to_server(PayloadId(tile_click), handler);
     }
 
     fn client_tick_post(&self, host: &mut dyn ClientHost, _: &mut ClientTickPostEvent) {
@@ -992,8 +996,11 @@ impl Hooks for Mod {
     }
 
     /// `PlayerInteractEvent.EntityInteract`: a right click on a mob fails while the start locks the actions.
-    fn entity_interact(&self, _host: HostSide<'_>, _event: &mut EntityInteractEvent<'_>) -> Option<InteractionResult> {
-        countdown_lock::locked(self).then_some(InteractionResult::Fail)
+    fn entity_interact(&self, host: HostSide<'_>, event: &mut EntityInteractEvent<'_>) -> Option<InteractionResult> {
+        if countdown_lock::locked(self) {
+            return Some(InteractionResult::Fail);
+        }
+        lobby_scene::entity_interact(host, event)
     }
 
     /// `AttackEntityEvent`, server side: the blow does nothing while the start locks the actions.

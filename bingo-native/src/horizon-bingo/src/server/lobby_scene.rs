@@ -14,6 +14,10 @@ use super::menu;
 use super::options::{Goal, Mode, DEFAULT_TEAM_COUNT};
 use super::teams::{preset, PRESETS};
 use super::texts::{self, Line, PanelMode};
+use crate::buf::encode;
+use crate::nbt::Nbt;
+use crate::text::Text;
+use crate::tooltip_v2::TooltipPacket;
 
 /// The tag every text display of the lobby carries, so the scene can be removed and made again without duplicates.
 pub const UI_TAG: &str = "bingo_lobby_ui";
@@ -831,6 +835,144 @@ pub fn summon_commands(state: &PanelState) -> Vec<String> {
         commands.extend(pad_displays(key, pad).iter().map(|display| display_command(display, &[UI_TAG])));
     }
     commands
+}
+
+/// The base of the interaction entities' UUIDs: a tile's UUID is this plus its index in the table of tiles (`tile_uuid`).
+/// The server and the client both know it, so a tooltip or a click names its tile without a lookup.
+pub const TILE_UUID_BASE: u128 = 0x6269_6e67_6f00_4000_8000_0000_0000_0000;
+/// The channel path of a client's click on a tile's interaction entity: the payload is the entity's UUID, 16 bytes, big
+/// endian (`tile_click_payload`).
+pub const TILE_CLICK_PATH: &str = "lobby_tile_click";
+/// How far a player may be from a tile to click it (blocks, from the player's feet to the tile's centre).
+pub const TILE_CLICK_REACH: f64 = 6.0;
+
+/// The UUID of a tile's interaction entity: `TILE_UUID_BASE` plus the tile's index in the table, `None` for no tile.
+pub fn tile_uuid(tile: Tile) -> Option<u128> {
+    DEFS.iter().position(|def| def.tile == tile).map(|index| TILE_UUID_BASE + index as u128)
+}
+
+/// The tile whose interaction entity has this UUID, `None` for any other UUID.
+pub fn tile_for_uuid(uuid: u128) -> Option<Tile> {
+    let index = usize::try_from(uuid.checked_sub(TILE_UUID_BASE)?).ok()?;
+    DEFS.get(index).map(|def| def.tile)
+}
+
+/// The click a tile's interaction entity means: the same action as the tile's block would be.
+pub fn click_for_uuid(uuid: u128) -> Option<Click> {
+    tile_for_uuid(uuid).and_then(tile_click)
+}
+
+/// The four ints of a UUID as the game writes it in NBT (`UUID:[I;a,b,c,d]`: the most significant 64 bits, then the least).
+pub fn uuid_ints(uuid: u128) -> [i32; 4] {
+    let (msb, lsb) = ((uuid >> 64) as u64, uuid as u64);
+    [(msb >> 32) as i32, msb as i32, (lsb >> 32) as i32, lsb as i32]
+}
+
+/// The payload of a click on the interaction entity with this UUID (the `TILE_CLICK_PATH` channel).
+pub fn tile_click_payload(uuid: u128) -> Vec<u8> {
+    uuid.to_be_bytes().to_vec()
+}
+
+/// The click a `TILE_CLICK_PATH` payload names, `None` for a payload of the wrong length or a UUID of no clickable tile.
+pub fn click_from_payload(data: &[u8]) -> Option<Click> {
+    let bytes: [u8; 16] = data.try_into().ok()?;
+    click_for_uuid(u128::from_be_bytes(bytes))
+}
+
+/// The centre of a tile in world coordinates, where its interaction entity stands: the middle of its rectangle, on the
+/// panel's plane.
+pub fn tile_centre(tile: Tile) -> Option<[f64; 3]> {
+    TILES.iter().find(|(t, _)| *t == tile).map(|(_, [x0, y0, x1, y1])| [(x0 + x1) / 2.0, (y0 + y1) / 2.0, -5.0])
+}
+
+/// The summon commands of the interaction entities of the clickable tiles, made after `summon_commands`: as the original's
+/// `registerButtonInteraction` places them, the tile's centre x, its bottom y, and z 0.05 in front of the wall minus half the
+/// width (the dump's `Pos` and size). Each carries the tile's fixed UUID, so a right click on it names its tile.
+pub fn interaction_commands() -> Vec<String> {
+    DEFS.iter()
+        .filter(|def| tile_click(def.tile).is_some())
+        .filter_map(|def| {
+            let [a, b, c, d] = uuid_ints(tile_uuid(def.tile)?);
+            Some(format!(
+                "execute in {LOBBY_LEVEL} run summon minecraft:interaction {:.3} {:.3} {:.3} \
+                 {{Tags:[\"{UI_TAG}\"],UUID:[I;{a},{b},{c},{d}],width:{}f,height:{}f,response:0b}}",
+                blocks(def.cx),
+                blocks(1700 + def.y),
+                blocks(-495 - def.w / 2),
+                blocks(def.w),
+                blocks(def.h),
+            ))
+        })
+        .collect()
+}
+
+/// The lines of a tile's tooltip, from the original's `buildTooltip`: the option's title in green, then its description.
+/// The lines are translation keys with the English text the original's lang file gives them.
+fn tile_tooltip_text(tile: Tile) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match tile {
+        Tile::Mode(PanelMode::Lockout) => (
+            "bingo.options.mode_lockout",
+            "Lockout",
+            "Once an item is captured, that tile is locked and no other teams can collect it.",
+        ),
+        Tile::Mode(PanelMode::Inventory) => (
+            "bingo.options.mode_inventory",
+            "Inventory",
+            "Items must remain in a team member's inventory to hold a tile.",
+        ),
+        Tile::Mode(PanelMode::HiddenItems) => (
+            "bingo.options.mode_hidden_items",
+            "Hidden Items",
+            "Items are not shown on the bingo card until a player discovers them.",
+        ),
+        Tile::Mode(PanelMode::ConsumeItems) => (
+            "bingo.options.mode_consume_items",
+            "Consume Items",
+            "When an item is captured, it will vanish from your inventory.",
+        ),
+        Tile::AutoShuffle => (
+            "bingo.options.teams_shuffle_auto",
+            "Auto Shuffle",
+            "Teams will be shuffled automatically at the start of each round.",
+        ),
+        Tile::ResetDefaults => (
+            "bingo.options.reset_defaults",
+            "Reset Defaults",
+            "This will reset all options to their default values! Any modified settings will be cleared.",
+        ),
+        _ => return None,
+    })
+}
+
+/// The tooltip lines of a tile (`TooltipPacket.text`): the title in green, then the description. `None` for a tile with no
+/// tooltip.
+pub fn tile_tooltip(tile: Tile) -> Option<Vec<Text>> {
+    let (key, title, description) = tile_tooltip_text(tile)?;
+    let description_key = format!("{key}.tooltip");
+    Some(vec![
+        Text(Nbt::compound(vec![
+            ("translate", Nbt::string(key)),
+            ("fallback", Nbt::string(title)),
+            ("color", Nbt::string("green")),
+        ])),
+        Text(Nbt::compound(vec![
+            ("translate", Nbt::string(&description_key)),
+            ("fallback", Nbt::string(description)),
+        ])),
+    ])
+}
+
+/// The `tooltip_v2` packets of the panel's tiles that have a tooltip: each with its tile's interaction entity UUID, as
+/// `(uuid, encoded packet)`. The client shows it while the player looks at that entity.
+pub fn tooltip_payloads() -> Vec<(u128, Vec<u8>)> {
+    DEFS.iter()
+        .filter_map(|def| {
+            let text = tile_tooltip(def.tile)?;
+            let entity_id = tile_uuid(def.tile)?;
+            let packet = TooltipPacket { text, entity_id };
+            Some((entity_id, encode(|w| packet.write(w).expect("tooltip_v2: a text component fails to write"))))
+        })
+        .collect()
 }
 
 /// The console commands that hold the player called `name` still for `seconds`: slowness at its top level stops walking and
