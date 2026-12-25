@@ -92,8 +92,9 @@ impl Session {
             if !spread_one(host, first, chunk_x, chunk_z) {
                 host.warn(&format!("bingo: no safe spawn found for the team of {first}"));
             }
-            // Every member, the first included, goes to the team's block plus their own offset (`SpawnService.teleportPlayer`).
-            for member in members {
+            // Every member goes to the team's block plus their own offset (`SpawnService.teleportPlayer`). The block is where
+            // the first one stands, so they are moved last: moved earlier, their offset would add to everyone else's.
+            for member in members[1..].iter().chain(&members[..1]) {
                 let (offset_x, offset_z) = spawn_offset(seed, member.uuid);
                 spawn_at_team_block(host, first, &member.name, offset_x, offset_z);
             }
