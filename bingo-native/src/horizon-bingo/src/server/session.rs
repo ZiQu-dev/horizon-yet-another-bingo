@@ -649,6 +649,11 @@ impl Session {
 
     /// A player joins. They get the game status. Before play they get the ready screen; during play they get the whole
     /// current game as it is now: the teams, their tiles, the open card and each team's score.
+    /// Whether the player turned the lobby prompt off (`bingo prefs hide_lobby_prompt true`).
+    pub fn hides_lobby_prompt(&self, player: u128) -> bool {
+        self.settings.get(&player).is_some_and(|settings| settings.hide_lobby_prompt)
+    }
+
     pub fn on_join(&mut self, host: &mut dyn ServerHost, player: &Player) {
         self.ensure_loaded(host);
         self.await_rejoin = false;

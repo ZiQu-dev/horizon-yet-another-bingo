@@ -31,6 +31,7 @@ pub mod kit;
 pub mod texts;
 pub mod infobook;
 pub mod prefs;
+pub mod join_hint;
 pub mod world_reset;
 pub mod lobby_scene;
 pub mod panel_clicks;

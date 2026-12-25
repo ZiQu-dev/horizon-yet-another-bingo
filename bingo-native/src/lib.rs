@@ -27,6 +27,7 @@ use std::{
 
 mod lobby_scene;
 mod server;
+mod nbt_tag;
 mod title_button;
 
 /// How many text widths are kept before the cache starts again.
