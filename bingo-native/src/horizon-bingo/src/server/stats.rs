@@ -225,8 +225,26 @@ pub fn totals(history: &[HistoryEntry], uuid: u128, month: Option<(i64, u32)>) -
     totals
 }
 
+/// The team the player played for most rounds (forfeits count, as the original's `GamePlayer` rows do), with the share of
+/// the player's rounds it took. A tie goes to the lower team key: the original's query leaves the order open.
+pub fn favorite_team(history: &[HistoryEntry], uuid: u128) -> Option<(String, f32)> {
+    let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut total = 0u32;
+    for entry in played(history, uuid) {
+        *counts.entry(team_of(entry, uuid)?).or_default() += 1;
+        total += 1;
+    }
+    let mut best: Option<(&str, u32)> = None;
+    for (team, count) in counts {
+        if best.map_or(true, |(_, most)| count > most) {
+            best = Some((team, count));
+        }
+    }
+    best.map(|(team, count)| (team.to_string(), count as f32 / total as f32))
+}
+
 /// Digits with a comma every three places, as `%,d`.
-fn grouped(n: i64) -> String {
+pub fn grouped(n: i64) -> String {
     let digits = n.abs().to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {

@@ -1598,6 +1598,16 @@ pub(crate) fn panel_state(players: usize, max_players: u32) -> lobby_scene::Pane
     with_session(|s| s.panel_state(players, max_players))
 }
 
+/// The lobby stats panel's numbers of a player, from the history, the month counted from `now_ms`.
+pub(crate) fn lobby_stats(uuid: u128, now_ms: i64) -> horizon_bingo::server::stats_panel::Summary {
+    with_session(|s| s.lobby_stats(uuid, now_ms))
+}
+
+/// Whether no game has started yet: the lobby stats panel shows only then.
+pub(crate) fn is_pregame() -> bool {
+    with_session(|s| s.is_pregame())
+}
+
 /// A click on a slot of the menu's root page from the lobby panel (start, reroll, auto shuffle, the team count, shuffle,
 /// reset defaults): what a click on that slot does, with no menu open. A refused start opens the menu on its warnings
 /// page, which offers the start anyway.

@@ -420,7 +420,7 @@ pub fn team_color(team: &str) -> Option<String> {
 }
 
 /// A string as a quoted literal of JSON, or of SNBT (double quotes, backslash escapes).
-fn quoted(text: &str, snbt: bool) -> String {
+pub fn quoted(text: &str, snbt: bool) -> String {
     if !snbt {
         return serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned());
     }
@@ -438,7 +438,7 @@ fn quoted(text: &str, snbt: bool) -> String {
 }
 
 /// A compound with already rendered values, its keys bare in SNBT and quoted in JSON.
-fn object(snbt: bool, fields: &[(&str, String)]) -> String {
+pub fn object(snbt: bool, fields: &[(&str, String)]) -> String {
     let parts: Vec<String> = fields
         .iter()
         .map(|(key, value)| if snbt { format!("{key}:{value}") } else { format!("\"{key}\":{value}") })
@@ -447,7 +447,7 @@ fn object(snbt: bool, fields: &[(&str, String)]) -> String {
 }
 
 /// A literal text component.
-fn literal(text: &str, color: Option<&str>, bold: bool, snbt: bool) -> String {
+pub fn literal(text: &str, color: Option<&str>, bold: bool, snbt: bool) -> String {
     let mut fields = vec![("text", quoted(text, snbt))];
     if let Some(color) = color {
         fields.push(("color", quoted(color, snbt)));
@@ -460,7 +460,7 @@ fn literal(text: &str, color: Option<&str>, bold: bool, snbt: bool) -> String {
 
 /// A line as a text component: the translation with the English as its fallback and the arguments as literals, so a client
 /// without the key shows the English. The empty line (no template) is an empty literal.
-fn component(line: &Line, color: Option<&str>, bold: bool, snbt: bool) -> String {
+pub fn component(line: &Line, color: Option<&str>, bold: bool, snbt: bool) -> String {
     if line.template.is_empty() {
         return literal("", None, false, snbt);
     }
@@ -540,7 +540,7 @@ enum Display {
 }
 
 /// A translated text component with its English fallback, and `with` arguments that are already rendered components.
-fn translated(key: &str, fallback: &str, with: &[String], color: Option<&str>) -> String {
+pub fn translated(key: &str, fallback: &str, with: &[String], color: Option<&str>) -> String {
     let mut fields = vec![("translate", quoted(key, true)), ("fallback", quoted(fallback, true))];
     if !with.is_empty() {
         fields.push(("with", format!("[{}]", with.join(","))));

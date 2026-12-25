@@ -6,11 +6,13 @@ use super::guarded;
 use super::server;
 use horizon_bingo::server::lobby_scene::{self, Click, PanelState, LOBBY_LEVEL};
 use horizon_bingo::server::panel_clicks;
+use horizon_bingo::server::stats_panel::{self, Showing, Step};
 use mod_api::{BlockClick, Flow, Hand, InteractionResult, LevelDimension, LogicalSide, ServerHost};
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, Ordering},
     Mutex, PoisonError,
 };
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Clicks heard since the last tick: the player and what the block they clicked means.
 static CLICKS: Mutex<Vec<(u128, Click)>> = Mutex::new(Vec::new());
@@ -27,6 +29,8 @@ static FAILED_TRIES: AtomicU32 = AtomicU32::new(0);
 const TRY_EVERY: u32 = 40;
 /// Tries before the scene is given up for this run (logged once).
 const MAX_TRIES: u32 = 8;
+/// Which player the stats panel shows, and when it last changed (`StatsLobbyController`'s timing).
+static STATS_PANEL: Mutex<Showing> = Mutex::new(Showing::new());
 
 /// A new server: the displays of the last one are not this one's, and no click is left.
 pub fn server_about_to_start() {
@@ -35,6 +39,7 @@ pub fn server_about_to_start() {
     SCENE_BUILT.store(false, Ordering::Relaxed);
     TICKS.store(0, Ordering::Relaxed);
     FAILED_TRIES.store(0, Ordering::Relaxed);
+    *STATS_PANEL.lock().unwrap_or_else(PoisonError::into_inner) = Showing::new();
 }
 
 /// The `right_click_block` hook, server side: a click of the main hand on the menu's signs or a team pad in the lobby is
@@ -88,6 +93,75 @@ pub fn tick(host: &mut dyn ServerHost) {
     }
     guarded("bingo lobby scene", || build_scene(host));
     guarded("bingo lobby tiles", || refresh_tiles(host));
+    guarded("bingo lobby stats", || stats_tick(host));
+}
+
+/// The stats panel: a player standing on the heavy weighted pressure plate of the lobby is shown above the armour stand, in
+/// the pregame. What is shown and when is `Showing`'s; this makes the panel's displays and skull.
+fn stats_tick(host: &mut dyn ServerHost) {
+    if !server::is_pregame() {
+        return;
+    }
+    let now = now_ms();
+    let standing = standing_player(&*host);
+    let step = STATS_PANEL.lock().unwrap_or_else(PoisonError::into_inner).step(now, standing);
+    match step {
+        Step::Keep => {}
+        Step::Clear => run_lines(host, &stats_panel::hide_commands()),
+        Step::Show(uuid) => show_stats(host, uuid, now),
+    }
+}
+
+/// The first player in the lobby standing on the plate, if any.
+fn standing_player(host: &dyn ServerHost) -> Option<u128> {
+    let level = host.level(LOBBY_LEVEL)?;
+    host.players()
+        .server_players()
+        .into_iter()
+        .find(|player| {
+            player.dimension(host).is_some_and(|dimension| dimension.to_string() == LOBBY_LEVEL)
+                && player
+                    .entity()
+                    .block_position(host)
+                    .and_then(|pos| level.block(host, pos))
+                    .is_some_and(|block| host.block_key_id(block) == stats_panel::PLATE)
+        })
+        .map(|player| player.uuid())
+}
+
+/// Shows `uuid`'s statistics: the armour stand's skull and the panel's texts. Without the stand the panel is not shown.
+fn show_stats(host: &mut dyn ServerHost, uuid: u128, now: i64) {
+    let commands = {
+        let view: &dyn ServerHost = &*host;
+        let Some(name) = view.player(uuid).and_then(|player| player.name(view)) else { return };
+        let Some((stand, yaw)) = armour_stand(view) else {
+            log("bingo: the lobby's stats panel could not be shown; no armor stand found");
+            return;
+        };
+        stats_panel::show_commands(stand, yaw, &name, &server::lobby_stats(uuid, now))
+    };
+    run_lines(host, &commands);
+}
+
+/// The lobby's armour stand: its position and yaw (the map's only one, as the original's `getArmorStand`).
+fn armour_stand(host: &dyn ServerHost) -> Option<([f64; 3], f32)> {
+    let level = host.level(LOBBY_LEVEL)?;
+    let stand = level.all_entities(host)?.into_iter().find(|entity| {
+        entity.kind(host).is_some_and(|kind| host.entity_type_key_id(kind) == "minecraft:armor_stand")
+    })?;
+    Some((stand.position(host)?, stand.rotation(host)?[0]))
+}
+
+/// Runs console command lines in order.
+fn run_lines(host: &mut dyn ServerHost, lines: &[String]) {
+    for line in lines {
+        let _ = host.commands().run_command(line);
+    }
+}
+
+/// The wall clock in milliseconds, for the panel's timing.
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
 /// Whether the player uses blocks as with sneak held.

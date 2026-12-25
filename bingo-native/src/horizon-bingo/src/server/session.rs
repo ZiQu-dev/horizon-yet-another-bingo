@@ -1468,6 +1468,11 @@ impl Session {
         }
     }
 
+    /// The lobby stats panel's numbers of `uuid` from the history, the months counted from `now_ms`.
+    pub fn lobby_stats(&self, uuid: u128, now_ms: i64) -> super::stats_panel::Summary {
+        super::stats_panel::summary(&self.history, uuid, stats::year_month(now_ms))
+    }
+
     /// Whether no game has started yet (`Pregame`): the only time the round options can change.
     pub fn is_pregame(&self) -> bool {
         self.game.status() == GameStatus::Pregame && !self.starting()
