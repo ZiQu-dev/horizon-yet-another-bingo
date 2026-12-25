@@ -36,3 +36,4 @@ pub mod lobby_scene;
 pub mod panel_clicks;
 pub mod reroll_spam;
 pub mod lobby_messages;
+pub mod kept_items;

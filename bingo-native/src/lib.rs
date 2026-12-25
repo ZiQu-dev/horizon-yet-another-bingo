@@ -923,7 +923,7 @@ impl Hooks for Mod {
 
     fn living_drops(&self, _host: &mut dyn ServerHost, event: &mut LivingDropsEvent<'_>) -> Flow {
         if event.player.is_some() {
-            server::remove_vanishing_drops(event.drops);
+            server::remove_vanishing_drops(event.player, event.drops);
         }
         Flow::Continue
     }
