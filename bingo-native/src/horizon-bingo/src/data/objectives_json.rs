@@ -812,5 +812,249 @@ pub const JSON: &str = r####"{
     "fallback": "Kill a Zombified Piglin"
    }
   }
- }
+ },
+  "yet-another-minecraft-bingo:challenge/many_blaze_rods": {
+   "type": "item",
+   "item": "minecraft:blaze_rod",
+   "count": {
+    "type": "random",
+    "min": 3,
+    "max": 8
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_bones": {
+   "type": "item",
+   "item": "minecraft:bone",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 16
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_breeze_rods": {
+   "type": "item",
+   "item": "minecraft:breeze_rod",
+   "count": {
+    "type": "random",
+    "min": 3,
+    "max": 8
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_carrot": {
+   "type": "item",
+   "item": "minecraft:carrot",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 16
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_clay_balls": {
+   "type": "item",
+   "item": "minecraft:clay_ball",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 32
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_coal": {
+   "type": "item",
+   "item": "minecraft:coal",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 32
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_cod": {
+   "type": "item",
+   "item": "minecraft:cod",
+   "count": {
+    "type": "random",
+    "min": 2,
+    "max": 8
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_diamond": {
+   "type": "item",
+   "item": "minecraft:diamond",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 32
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_echo_shards": {
+   "type": "item",
+   "item": "minecraft:echo_shard",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 16
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_ender_pearls": {
+   "type": "item",
+   "item": "minecraft:ender_pearl",
+   "count": {
+    "type": "random",
+    "min": 2,
+    "max": 8
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_gold_ingot": {
+   "type": "item",
+   "item": "minecraft:gold_ingot",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 32
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_gunpowder": {
+   "type": "item",
+   "item": "minecraft:gunpowder",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 16
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_ink_sacs": {
+   "type": "item",
+   "item": "minecraft:ink_sac",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 16
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_iron_ingot": {
+   "type": "item",
+   "item": "minecraft:iron_ingot",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 32
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_kelp": {
+   "type": "item",
+   "item": "minecraft:kelp",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 32
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_leather": {
+   "type": "item",
+   "item": "minecraft:leather",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 16
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_ominous_bottles": {
+   "type": "item",
+   "item": "minecraft:ominous_bottle",
+   "count": {
+    "type": "random",
+    "min": 2,
+    "max": 6
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_potato": {
+   "type": "item",
+   "item": "minecraft:potato",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 16
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_rotten_flesh": {
+   "type": "item",
+   "item": "minecraft:rotten_flesh",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 32
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_salmon": {
+   "type": "item",
+   "item": "minecraft:salmon",
+   "count": {
+    "type": "random",
+    "min": 2,
+    "max": 8
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_sand": {
+   "type": "item",
+   "item": "minecraft:sand",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 32
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_shulker_shells": {
+   "type": "item",
+   "item": "minecraft:shulker_shell",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 16
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_slime_balls": {
+   "type": "item",
+   "item": "minecraft:slime_ball",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 8
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_string": {
+   "type": "item",
+   "item": "minecraft:string",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 16
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_sugar_cane": {
+   "type": "item",
+   "item": "minecraft:sugar_cane",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 32
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_trial_keys": {
+   "type": "item",
+   "item": "minecraft:trial_key",
+   "count": {
+    "type": "random",
+    "min": 4,
+    "max": 8
+   }
+  },
+  "yet-another-minecraft-bingo:challenge/many_wind_charges": {
+   "type": "item",
+   "item": "minecraft:wind_charge",
+   "count": [
+    4,
+    8,
+    12,
+    16
+   ]
+  }
 }"####;

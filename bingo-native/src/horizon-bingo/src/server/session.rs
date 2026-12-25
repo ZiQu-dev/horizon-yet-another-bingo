@@ -3079,7 +3079,7 @@ impl Session {
     fn dress_map(&self, card: &Card, view: &mut CardView) {
         let Some(squares) = objectives::card_squares(card) else { return };
         for ((tile, square), held) in view.tiles.iter_mut().zip(&squares).zip(&card.squares) {
-            if tile.hidden || matches!(square.objective, objectives::Objective::Item { .. }) {
+            if tile.hidden || matches!(square.objective, objectives::Objective::Item { .. } | objectives::Objective::Count { .. }) {
                 continue;
             }
             let (item, mark) = match &square.objective {
@@ -4723,7 +4723,9 @@ fn new_card(seed: u64, pool: &Pool, tier_counts: [usize; 5]) -> Card {
 /// What a chat line calls a square, with the translation key a client shows in its place when there is one.
 fn square_label(objective: &objectives::Objective, key: &str, host: &dyn ServerHost) -> (String, Option<String>) {
     match objective {
-        objectives::Objective::Item { item } => (short_name(item).to_string(), Some(host.item_name_key(item))),
+        objectives::Objective::Item { item } | objectives::Objective::Count { item, .. } => {
+            (short_name(item).to_string(), Some(host.item_name_key(item)))
+        }
         objectives::Objective::Advancement { id, .. } => {
             (id.clone(), Some(objectives::advancement_text_key(id, "title")))
         }
