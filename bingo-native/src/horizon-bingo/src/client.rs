@@ -474,6 +474,10 @@ impl BingoClient {
             if let Some(id) = settings.take_test_sound() {
                 host.play_test_sound(id, self.config.sound_volume(id));
             }
+            // A Player Settings row: the server saves the change and answers with the settings (`update_settings`).
+            if let Some((setting, on)) = settings.take_player_change() {
+                host.send_chat(&crate::server::prefs::click_command(setting, on));
+            }
         }
         if self.settings_screen.as_ref().is_some_and(|s| s.is_done()) {
             self.settings_screen = None;
@@ -517,7 +521,11 @@ impl BingoClient {
                 let lang = |k: &str| assets.translate(k);
                 let width_of = |s: &str| host.text_width(s);
                 let view = SettingsView { lang: &lang, text_width: &width_of };
-                let cmds = self.settings_screen.as_mut().map(|s| s.frame(&self.config, (mouse.0 as f64, mouse.1 as f64), gui, &view));
+                let player = self.state.settings.clone().or_else(|| self.settings.clone()).unwrap_or_default();
+                let cmds = self.settings_screen.as_mut().map(|s| {
+                    s.set_player(player);
+                    s.frame(&self.config, (mouse.0 as f64, mouse.1 as f64), gui, &view)
+                });
                 if let Some(cmds) = cmds {
                     run_ui(&cmds, atlas, host);
                 }

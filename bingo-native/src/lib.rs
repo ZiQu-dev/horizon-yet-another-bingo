@@ -436,6 +436,10 @@ impl BingoHost for Adapter<'_> {
         *CONFIG_TEXT.lock().unwrap_or_else(PoisonError::into_inner) = Some(json.to_owned());
     }
 
+    fn send_chat(&mut self, message: &str) -> bool {
+        self.host.send_chat(message).is_ok()
+    }
+
     fn play_sound(&mut self, key: SoundKey, volume: f32, pitch: f32) {
         // The client has put the configured volume into `volume` (over the default one, which `actual_volume` scales by).
         self.play_local(key, horizon_bingo::sounds::actual_volume(volume), pitch);
