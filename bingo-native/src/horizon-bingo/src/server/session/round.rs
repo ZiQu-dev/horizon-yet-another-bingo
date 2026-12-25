@@ -92,8 +92,10 @@ impl Session {
             if !spread_one(host, first, chunk_x, chunk_z) {
                 host.warn(&format!("bingo: no safe spawn found for the team of {first}"));
             }
-            for mate in &members[1..] {
-                host.command(&format!("tp {} {first}", mate.name));
+            // Every member, the first included, goes to the team's block plus their own offset (`SpawnService.teleportPlayer`).
+            for member in members {
+                let (offset_x, offset_z) = spawn_offset(seed, member.uuid);
+                spawn_at_team_block(host, first, &member.name, offset_x, offset_z);
             }
         }
         // The lobby flow's check that everyone reached the world's spawn would take the teams straight back there.
@@ -278,6 +280,25 @@ fn leave_lobby(host: &mut dyn ServerHost, uuid: u128) {
 /// spawn (`SpawnService.teleportPlayer`'s forced spawn point).
 pub(super) fn set_spawn_here(host: &mut dyn ServerHost, name: &str) {
     host.command(&format!("execute at {name} run spawnpoint {name} ~ ~ ~"));
+}
+
+/// The offset of one team player inside the team's block, in `[0, 1)` on x and z (`BingoTeam.Player.randomOffset`). It
+/// is drawn from the world's seed and the player, so it is the same each time they are placed.
+fn spawn_offset(seed: u64, uuid: u128) -> (f64, f64) {
+    let mut rng = Rng::new(seed ^ (uuid as u64) ^ ((uuid >> 64) as u64));
+    (rng.next_f64(), rng.next_f64())
+}
+
+/// Teleports a team player to the team's block (where `first` stands, `spreadplayers` centres it on the block) plus their
+/// offset, then makes that block their spawn point (`SpawnService.teleportPlayer`). `execute at` takes the block's
+/// centre, so the offset is taken from the centre: the player lands at the block's corner plus the offset.
+fn spawn_at_team_block(host: &mut dyn ServerHost, first: &str, name: &str, offset_x: f64, offset_z: f64) {
+    host.command(&format!(
+        "execute at {first} run tp {name} ~{:.6} ~ ~{:.6}",
+        offset_x - 0.5,
+        offset_z - 0.5
+    ));
+    set_spawn_here(host, name);
 }
 
 /// Places one player on safe ground in the chunk, or in one of the next ones along x. A host that cannot say whether a
