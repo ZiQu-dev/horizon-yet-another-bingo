@@ -996,8 +996,11 @@ impl Hooks for Mod {
     }
 
     /// `PlayerInteractEvent.EntityInteract`: a right click on a mob fails while the start locks the actions.
-    fn entity_interact(&self, _host: HostSide<'_>, _event: &mut EntityInteractEvent<'_>) -> Option<InteractionResult> {
-        countdown_lock::locked(self).then_some(InteractionResult::Fail)
+    fn entity_interact(&self, host: HostSide<'_>, event: &mut EntityInteractEvent<'_>) -> Option<InteractionResult> {
+        if countdown_lock::locked(self) {
+            return Some(InteractionResult::Fail);
+        }
+        lobby_scene::entity_interact(host, event)
     }
 
     /// `AttackEntityEvent`, server side: the blow does nothing while the start locks the actions.

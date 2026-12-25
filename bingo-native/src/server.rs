@@ -1702,6 +1702,11 @@ fn open_lobby_page(host: &mut dyn mod_api::ServerHost, uuid: u128, page: Page) {
     }
 }
 
+/// Sends a lobby tooltip (`tooltip_v2`, its encoded packet) to a player.
+pub(crate) fn send_tooltip(host: &mut dyn mod_api::ServerHost, player: u128, payload: Vec<u8>) {
+    ServerAdapter { host: &mut *host }.send(player, "tooltip_v2", payload);
+}
+
 /// What the lobby panel's live tiles show now: the rules the tiles read, and the players online out of `max_players`.
 pub(crate) fn panel_state(players: usize, max_players: u32) -> lobby_scene::PanelState {
     with_session(|s| s.panel_state(players, max_players))
