@@ -512,7 +512,7 @@ fn a_tie_goes_to_the_option_voted_for_first() {
 }
 
 #[test]
-fn resume_after_a_first_win_turns_the_end_condition_off() {
+fn resume_after_a_first_win_raises_the_goal_which_can_be_won_again() {
     let mut host = FakeHost::default();
     let mut session = Session::new(options(7, 0, None));
     lobby(&mut host, &mut session, &[(ALICE, "Alice"), (BOB, "Bob")], &[(ALICE, "red"), (BOB, "blue")]);
@@ -542,6 +542,16 @@ fn resume_after_a_first_win_turns_the_end_condition_off() {
     host.take();
     assert_eq!(host.take_broadcasts(), [format!("Alice got [{}]", short(&names[1]))]);
     assert!(status(&mut session, &mut host).contains("Playing"));
+
+    // With 8 of 9 the game goes on; the ninth wins again, with the first win still the end.
+    session.on_inventory(&mut host, ALICE, &held(&names[0..8]));
+    assert!(status(&mut session, &mut host).contains("Playing"));
+    session.on_inventory(&mut host, ALICE, &held(&names[0..9]));
+    assert!(status(&mut session, &mut host).contains("Postgame"), "the raised goal can be won");
+    // The reset puts the round's own goal back.
+    run(&mut session, &mut host, None, "reset");
+    let options = run(&mut session, &mut host, None, "options");
+    assert!(options.contains("Goal: 1 item(s)"), "{options}");
 }
 
 #[test]
