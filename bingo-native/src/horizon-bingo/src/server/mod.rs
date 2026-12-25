@@ -29,6 +29,7 @@ pub mod chat;
 pub mod sidebar;
 pub mod kit;
 pub mod texts;
+pub mod feed;
 pub mod infobook;
 pub mod prefs;
 pub mod world_reset;

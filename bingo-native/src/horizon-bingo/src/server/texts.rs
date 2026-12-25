@@ -688,6 +688,11 @@ pub fn out_of_time() -> Line {
     Line::new("bingo.game.end.reason_timer", "Out of time!", &[])
 }
 
+/// `%s completed their card!`, a card won while the game goes on (`GameMessageCompletedCard`).
+pub fn completed_card_message(team: &str) -> Line {
+    Line::new("bingo.game.message.completed_card", "%s completed their card!", &[team])
+}
+
 /// `%s won the card by stalemate.`, a card won while the game goes on (`completed_card_by_stalemate`).
 pub fn completed_card_by_stalemate(team: &str) -> Line {
     Line::new("bingo.game.message.completed_card_by_stalemate", "%s won the card by stalemate.", &[team])
