@@ -4,6 +4,7 @@
 use super::{MOD_ID, guarded, log};
 use horizon_bingo::lobby_world;
 use horizon_bingo::server::chat;
+use horizon_bingo::server::kept_items;
 use horizon_bingo::server::commands::{Command, OP_LEVEL, chat_shortcut, counts_as_operator, parse, requires_op};
 use horizon_bingo::server::game::GameOptions;
 use horizon_bingo::server::host::ServerHost;
@@ -138,9 +139,8 @@ const USAGES: [(&str, &str); 74] = [
 ];
 /// The chest in `player_inventory_slots`' numbers.
 const CHEST_SLOT: u32 = 38;
-/// The slots of an ender chest, and of the main inventory.
+/// The slots of an ender chest.
 const ENDER_CHEST_SLOTS: u32 = 27;
-const MAIN_SLOTS: u32 = 36;
 const KEEP_TAG: &str = "bingo_keep";
 /// The custom data key of the mod's items that never lie on the ground.
 const VANISH_TAG: &str = "bingo_vanish";
@@ -165,6 +165,8 @@ const STAGING_POS: [f64; 3] = [0.5, 150.0, 0.5];
 /// Votes typed in chat (`vote lobby` and the rest) during Postgame, with the player who typed each. The chat hook has no
 /// host and a vote needs one, so they run on the next server tick, in order.
 static CHAT_VOTES: Mutex<Vec<(u128, Command)>> = Mutex::new(Vec::new());
+/// Kept items (the lobby book) that a player's death took out of the drops, with the player: given back on respawn.
+static KEPT_FOR_RESPAWN: Mutex<Vec<(u128, ItemStack)>> = Mutex::new(Vec::new());
 /// Console commands the session asked for (`ServerHost::command`), run after the session's tick.
 static COMMANDS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The lobby menus open now, by player and window (`bingo menu`). Only the mod's menu is in here.
@@ -1258,12 +1260,11 @@ pub fn tossed_item_vanishes(host: &mut dyn mod_api::ServerHost, uuid: u128, item
         };
         if carries_tag(&stack, KEEP_TAG) {
             if let Some(player) = host.player(uuid) {
-                // Only with a free slot: what does not fit would be tossed again, back into this hook.
-                let room = player.inventory_slots(&*host).is_some_and(|slots| {
-                    slots.iter().filter(|(slot, _)| *slot < MAIN_SLOTS).count() < MAIN_SLOTS as usize
-                });
-                if room && player.give_stack(host, stack).is_err() {
-                    log(&format!("bingo: a kept item of {uuid:032x} not given back"));
+                // `addPickBlock`: the stack goes to the hotbar slot the player holds (the main hand was emptied by the drop).
+                let placed = player.inventory_slots(&*host).zip(player.selected_slot(&*host));
+                if let Some((slots, held)) = placed {
+                    let slot = kept_items::toss_slot(held, &occupied_slots(&slots));
+                    give_kept(host, uuid, player, slot, stack);
                 }
             }
         }
@@ -1272,9 +1273,46 @@ pub fn tossed_item_vanishes(host: &mut dyn mod_api::ServerHost, uuid: u128, item
     .unwrap_or(false)
 }
 
-/// Takes the mod's vanishing items out of what a dying player drops.
-pub fn remove_vanishing_drops(drops: &mut Vec<mod_api::ItemDrop>) {
-    drops.retain(|drop| !carries_tag(&drop.stack, VANISH_TAG));
+/// The inventory slots that hold an item, as `kept_items` reads them.
+fn occupied_slots(slots: &[(u32, ItemStack)]) -> [bool; kept_items::INVENTORY_SLOTS] {
+    let mut occupied = [false; kept_items::INVENTORY_SLOTS];
+    for (slot, _) in slots {
+        if let Some(taken) = occupied.get_mut(*slot as usize) {
+            *taken = true;
+        }
+    }
+    occupied
+}
+
+/// Puts a kept stack into inventory `slot`; without a slot the stack is lost, as the original loses it.
+fn give_kept(
+    host: &mut dyn mod_api::ServerHost,
+    uuid: u128,
+    player: mod_api::PlayerRef,
+    slot: Option<usize>,
+    stack: ItemStack,
+) {
+    match slot {
+        Some(slot) if player.set_inventory_slot(&mut *host, slot as u32, Some(stack)).is_ok() => {}
+        Some(_) => log(&format!("bingo: a kept item of {uuid:032x} not given back")),
+        None => log(&format!("bingo: a kept item of {uuid:032x} has no free slot and is lost")),
+    }
+}
+
+/// Takes the mod's vanishing items out of what a dying player drops. A kept one (the lobby book) waits for the player's
+/// respawn, which gives it back (`dropPlayerItem`'s fallback `Inventory.add`).
+pub fn remove_vanishing_drops(player: Option<u128>, drops: &mut Vec<mod_api::ItemDrop>) {
+    let mut rest = Vec::with_capacity(drops.len());
+    let mut kept = Vec::new();
+    for drop in drops.drain(..) {
+        if !carries_tag(&drop.stack, VANISH_TAG) {
+            rest.push(drop);
+        } else if let (true, Some(uuid)) = (carries_tag(&drop.stack, KEEP_TAG), player) {
+            kept.push((uuid, drop.stack));
+        }
+    }
+    *drops = rest;
+    KEPT_FOR_RESPAWN.lock().unwrap_or_else(PoisonError::into_inner).extend(kept);
 }
 
 /// A player came back after a death.
@@ -1282,6 +1320,24 @@ pub fn player_respawned(host: &mut dyn mod_api::ServerHost, uuid: u128) {
     guarded("player respawned", || {
         with_session(|s| s.on_respawn(&mut ServerAdapter { host: &mut *host }, uuid))
     });
+    give_back_kept(host, uuid);
+}
+
+/// Gives a respawned player back the kept items their death took out of the drops (the first free slot, as `add`).
+fn give_back_kept(host: &mut dyn mod_api::ServerHost, uuid: u128) {
+    let mine: Vec<ItemStack> = {
+        let mut kept = KEPT_FOR_RESPAWN.lock().unwrap_or_else(PoisonError::into_inner);
+        let (mine, rest): (Vec<_>, Vec<_>) = kept.drain(..).partition(|(owner, _)| *owner == uuid);
+        *kept = rest;
+        mine.into_iter().map(|(_, stack)| stack).collect()
+    };
+    for stack in mine {
+        let Some(player) = host.player(uuid) else { return };
+        let slot = player
+            .inventory_slots(&*host)
+            .and_then(|slots| kept_items::first_free(&occupied_slots(&slots)));
+        give_kept(host, uuid, player, slot, stack);
+    }
 }
 
 /// Server ticks between two reads of the players' inventories: a quarter of a second.
