@@ -83,11 +83,11 @@ fn both_players_voting_next_round_starts_the_next_round() {
 
 #[test]
 fn keep_playing_text_follows_the_resume_choice_of_the_original() {
-    let all_resumable = Situation { no_team_finished: true, unfinished_teams: true, near_time_limit: false };
+    let all_resumable = Situation { no_team_finished: true, unfinished_teams: true, near_time_limit: false, winner_goal: None, replace_goals: false };
     assert_eq!(choose(all_resumable), Resume::KeepPlaying);
     assert_eq!(choose(Situation { near_time_limit: true, ..all_resumable }), Resume::IncreaseTimeLimit);
     // A team has finished and another has not: the game goes on until every team wins.
-    let one_finished = Situation { no_team_finished: false, unfinished_teams: true, near_time_limit: false };
+    let one_finished = Situation { no_team_finished: false, unfinished_teams: true, near_time_limit: false, winner_goal: None, replace_goals: false };
     assert_eq!(choose(one_finished), Resume::WaitUntilAllWin);
     // Every team has finished: infinite mode.
     let all_finished = Situation { unfinished_teams: false, ..one_finished };

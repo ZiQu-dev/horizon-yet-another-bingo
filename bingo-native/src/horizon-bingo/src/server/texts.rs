@@ -606,6 +606,11 @@ pub fn extend_game_to_all_win(end_when: &str) -> Line {
     Line::new("bingo.world.extend_game_to", "Extend to '%s'", &[end_when])
 }
 
+/// `Extend goal to 2 lines`: the Keep Playing button when a won goal grows (`WorldExtendGoalTo`).
+pub fn extend_goal_to(goal: &str) -> Line {
+    Line::new("bingo.world.extend_goal_to", "Extend goal to %s", &[goal])
+}
+
 /// `All Teams Win`: the name of the end condition `EndWhen::AllWin`.
 pub fn all_teams_win() -> Line {
     Line::new("bingo.options.end_when.all_win", "All Teams Win", &[])

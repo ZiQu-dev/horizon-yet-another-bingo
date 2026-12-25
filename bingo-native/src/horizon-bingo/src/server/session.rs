@@ -188,6 +188,8 @@ pub struct Session {
     stalemate_ended: bool,
     /// The stalemate behaviour a resume replaced, given back at the reset.
     resume_stalemate: Option<StalemateBehavior>,
+    /// The round's goal before Keep Playing raised it (`RestoreGoal`); a reset puts it back.
+    resume_goal: Option<Goal>,
     /// The time limit the next reset puts back (`RestoreTimeLimit`), after a limit set during play or one that Keep
     /// Playing changed. `Some(None)` restores "no limit".
     time_limit_restore: Option<Option<i32>>,
@@ -324,6 +326,7 @@ impl Session {
             auto_wins: Vec::new(),
             stalemate_ended: false,
             resume_stalemate: None,
+            resume_goal: None,
             time_limit_restore: None,
             sidebar_end: None,
             end_winner: None,
@@ -501,6 +504,13 @@ impl Session {
         if let Some(restore) = self.time_limit_restore {
             value["timeLimitRestore"] = json!(restore);
         }
+        // Written only when a resume raised the goal, as the goal before it (the options' `goal` value).
+        if let Some(goal) = self.resume_goal {
+            let before = Options { goal, ..self.rules.clone() };
+            value["goalBeforeResume"] = serde_json::from_str::<Value>(&store::options_to_json(&before))
+                .expect("round options are JSON")["goal"]
+                .clone();
+        }
         serde_json::to_string_pretty(&value).expect("a JSON value always serializes")
     }
 
@@ -561,6 +571,10 @@ impl Session {
             .and_then(|value| value.get("rulesBeforeResume"))
             .map(|value| store::options_from_json(&value.to_string()))
             .map(|before| (before.end_when, before.win_condition));
+        self.resume_goal = saved_value
+            .as_ref()
+            .and_then(|value| value.get("goalBeforeResume"))
+            .map(|goal| store::options_from_json(&json!({ "goal": goal }).to_string()).goal);
         if let Some(times) = saved_value.as_ref().and_then(|value| value.get("finishTimes")?.as_object()) {
             for (team, at) in times {
                 if let (Some(slot), Some(at)) = (self.finished.get_mut(team), at.as_u64()) {
@@ -2842,6 +2856,9 @@ impl Session {
         if let Some(behaviour) = self.resume_stalemate.take() {
             self.rules.stalemate = behaviour;
         }
+        if let Some(goal) = self.resume_goal.take() {
+            self.rules.goal = goal;
+        }
         // `BingoState.reset` puts the restore options back.
         if let Some(limit) = self.time_limit_restore.take() {
             self.game.set_time_limit(limit);
@@ -4196,6 +4213,11 @@ impl Session {
                 }
                 self.resume_saved.get_or_insert((self.rules.end_when, self.rules.win_condition));
                 match choice {
+                    resume::Resume::IncreaseGoal { goal, .. } => {
+                        // `RestoreGoal`: the goal the win was made for comes back at the reset.
+                        self.resume_goal.get_or_insert(self.rules.goal);
+                        self.rules.goal = goal;
+                    }
                     resume::Resume::WaitUntilAllWin => self.rules.end_when = EndWhen::AllWin,
                     resume::Resume::InfiniteMode => self.rules.win_condition = WinCondition::Infinite,
                     resume::Resume::KeepPlaying if ended_by_rule => self.rules.end_when = EndWhen::Never,
@@ -4224,6 +4246,9 @@ impl Session {
             no_team_finished: self.finished.is_empty(),
             unfinished_teams: self.finished.len() < self.round_teams().len(),
             near_time_limit: resume::near_time_limit(self.game.remaining_ms()),
+            // Only a team that has finished the round has a winning card whose goal can grow.
+            winner_goal: (!self.finished.is_empty()).then_some(self.rules.goal),
+            replace_goals: self.rules.win_condition == WinCondition::ReplaceGoals,
         })
     }
 
