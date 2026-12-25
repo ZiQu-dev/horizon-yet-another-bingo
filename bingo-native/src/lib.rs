@@ -328,9 +328,6 @@ struct Adapter<'a> {
     host: &'a mut dyn ClientHost,
 }
 
-// PORT-GAP: `looked_at_player` is not answered (the default, None): the new API has no client entity list, and the
-// crosshair's entity has no UUID the client can read (`EntityRef::uuid` is server-side), so the player tooltip is lost.
-
 impl BingoHost for Adapter<'_> {
     fn send_to_server(&mut self, channel: &str, data: &[u8]) -> Result<(), String> {
         // PORT-GAP: `minecraft:register` is vanilla's channel and cannot be declared here, so the client's list of
@@ -360,6 +357,13 @@ impl BingoHost for Adapter<'_> {
     fn draw_vanilla_nine_slice(&mut self, _: &str, _: f32, _: f32, _: f32, _: f32, _: Argb) {}
 
     fn draw_tooltip(&mut self, _: &[String], _: i32, _: i32) {}
+
+    /// `client.lookingAt()`: the entity under the crosshair, by the UUID the client has for it (`entity_known_uuid`, a
+    /// player's profile, the one the server added any other entity with). A block, or nothing, gives None.
+    fn looked_at_player(&self) -> Option<u128> {
+        let Some(mod_api::CrosshairTarget::Entity { entity, .. }) = self.host.crosshair_target() else { return None };
+        entity.known_uuid(&*self.host)
+    }
 
     // PORT-GAP: `player_face` is not overridden (the default, None): the new client API has no skin pixels, so the
     // card and score faces are dropped.
