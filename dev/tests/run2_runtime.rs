@@ -364,8 +364,13 @@ fn teams_spawn_apart_on_the_ring_with_the_chunk_loaded_first() {
     let spread = host.at(&format!("execute in minecraft:overworld run spreadplayers {x} {z} 0 7 false {first}"));
     let unload = host.at(&format!("execute in minecraft:overworld run forceload remove {x} {z}"));
     assert!(load < spread && spread < unload);
-    // The teammate joins the one placed, then both get their respawn point there.
-    let mate = host.commands.iter().position(|c| c == "tp Carol Alice" || c == "tp Alice Carol").expect("teammate moved");
+    // The teammate goes to the placed member's block plus their own offset (not onto the same block), then gets
+    // their respawn point there.
+    let mate = host
+        .commands
+        .iter()
+        .position(|c| c.starts_with("execute at Alice run tp Carol ~"))
+        .expect("teammate moved");
     assert!(mate < host.at("execute at Carol run spawnpoint Carol ~ ~ ~"));
 }
 
