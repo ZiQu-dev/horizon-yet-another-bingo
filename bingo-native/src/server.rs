@@ -465,6 +465,14 @@ impl ServerHost for ServerAdapter<'_> {
         }
     }
 
+    fn player_block(&self, player: u128) -> Option<([i32; 3], String)> {
+        let host: &dyn mod_api::ServerHost = &*self.host;
+        let player = host.player(player)?;
+        let pos = player.entity().position(host)?;
+        let dimension = player.dimension(host)?.to_string();
+        Some((pos.map(|c| c.floor() as i32), dimension))
+    }
+
     fn world_port(&mut self) -> Option<&mut dyn WorldPort> {
         Some(self)
     }
@@ -815,14 +823,6 @@ impl WorldPort for ServerAdapter<'_> {
             return false;
         };
         player.set_game_mode(&mut *self.host, game_mode_of(mode))
-    }
-
-    fn player_block(&self, player: u128) -> Option<([i32; 3], String)> {
-        let host: &dyn mod_api::ServerHost = &*self.host;
-        let player = host.player(player)?;
-        let pos = player.entity().position(host)?;
-        let dimension = player.dimension(host)?.to_string();
-        Some((pos.map(|c| c.floor() as i32), dimension))
     }
 
     fn player_away_from_overworld_spawn(&self, blocks: f64) -> bool {
