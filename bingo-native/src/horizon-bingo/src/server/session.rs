@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::card_gen::{self, generate_card, load_pool, replace_squares, Pool, Rng};
 use super::commands::{self, Command, VoteChoice};
+use super::coords;
 use super::difficulty;
 use super::game::{Event, Game, GameOptions, GameSnapshot};
 use super::hidden_consume::{self, CardMode, HeldStack, Sight, TileView};
@@ -142,6 +143,8 @@ pub struct Session {
     persistent: BTreeMap<String, TeamScore>,
     /// Teams added to the server's team list by the start, removed again on reset.
     added_teams: Vec<String>,
+    /// Each team's saved `/coords` entries, by team key. Cleared on reset, as the original's `chatCoordinates`.
+    team_coords: BTreeMap<String, Vec<coords::Entry>>,
     /// Boss bars shown, as (player, bar id), so they can be hidden at the end.
     boss_bars: BTreeSet<(u128, String)>,
     /// Server ticks so far, for the periodic packets.
@@ -298,6 +301,7 @@ impl Session {
             progress: BTreeMap::new(),
             persistent: BTreeMap::new(),
             added_teams: Vec::new(),
+            team_coords: BTreeMap::new(),
             boss_bars: BTreeSet::new(),
             ticks: 0,
             rules: options.rules.clone(),
@@ -1938,7 +1942,69 @@ impl Session {
             Command::Kit(command) => self.kit_command(host, command),
             Command::Book => self.book_command(host, player),
             Command::Prefs { setting, value } => self.prefs(host, player, setting, value),
+            Command::Coords(message) => self.share_coords(host, player, message),
+            Command::CoordsList => self.list_coords(host, player),
         }
+    }
+
+    /// The team a player may share coordinates for: on a team while the game is Playing or Postgame (the original's
+    /// `requires` of `/coords`). `None` otherwise.
+    fn coords_team(&self, uuid: u128) -> Option<&'static str> {
+        matches!(self.game.status(), GameStatus::Playing | GameStatus::Postgame)
+            .then(|| self.teams.team_of(uuid))
+            .flatten()
+    }
+
+    /// `coords [message]` (the original's `CoordsCommand.storeCoordinates`): saves the player's block position and
+    /// dimension in their team's list, and sends that text to the team as a team chat line.
+    fn share_coords(&mut self, host: &mut dyn ServerHost, player: Option<u128>, message: Option<String>) -> String {
+        let Some(uuid) = player else {
+            return self.say(coords::only_player());
+        };
+        let Some(team) = self.coords_team(uuid) else {
+            return self.say(coords::not_playing());
+        };
+        let Some((pos, dimension)) = host.player_block(uuid) else {
+            return self.say(coords::no_position());
+        };
+        let entry = coords::Entry {
+            player: player_name(host, uuid),
+            pos,
+            dimension: coords::dimension_name(&dimension),
+            message,
+            created_ms: host.now_ms(),
+        };
+        let text = coords::format_text(&entry);
+        self.team_coords.entry(team.to_string()).or_default().push(entry);
+        let players = host.players();
+        let routed = self.team_chat_route(&players, uuid, &text);
+        for recipient in routed.recipients {
+            host.tell(recipient, &routed.line);
+        }
+        String::new()
+    }
+
+    /// `coords list` (the original's `CoordsCommand.listCoordinates`): the team's saved entries, one line each, to the
+    /// player who asked.
+    fn list_coords(&mut self, host: &mut dyn ServerHost, player: Option<u128>) -> String {
+        let Some(uuid) = player else {
+            return self.say(coords::only_player());
+        };
+        let Some(team) = self.coords_team(uuid) else {
+            return self.say(coords::not_playing());
+        };
+        let now = host.now_ms();
+        match self.team_coords.get(team).filter(|entries| !entries.is_empty()) {
+            Some(entries) => {
+                host.tell_line(uuid, &coords::title());
+                for entry in entries {
+                    let line = coords::entry_line(&entry.player, &coords::ago(entry.created_ms, now), &coords::format_text(entry));
+                    host.tell_line(uuid, &line);
+                }
+            }
+            None => host.tell_line(uuid, &coords::none_saved()),
+        }
+        String::new()
     }
 
     /// `bingo prefs <setting> [on|off]`: changes one of the player's settings, the value given or its opposite. As the
@@ -2744,6 +2810,7 @@ impl Session {
         self.cards.clear();
         self.card_started.clear();
         self.team_card.clear();
+        self.team_coords.clear();
         self.completions.clear();
         self.finished.clear();
         self.owners.clear();
