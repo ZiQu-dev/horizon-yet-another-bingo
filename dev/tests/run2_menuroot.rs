@@ -195,6 +195,10 @@ impl World {
             Outcome::Nothing | Outcome::Close => Seen::Nothing,
             Outcome::Tell(text) => Seen::Told(text),
             Outcome::Show(page) => Seen::Page(page),
+            Outcome::Commit { line, .. } => {
+                let reply = self.session.button_command(&mut self.host, who, &line);
+                Seen::Ran(line, reply)
+            }
             Outcome::Run(line) => {
                 let reply = self.session.button_command(&mut self.host, who, &line);
                 if menu::start_refused(&line, &reply) {

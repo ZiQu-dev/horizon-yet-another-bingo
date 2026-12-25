@@ -54,7 +54,7 @@ fn every_page_has_its_slots_at_the_documented_places() {
             35
         ]
     );
-    assert_eq!(indexes(&Page::Items, &rules), vec![13, 11, 12, 14, 15, 16, 27, 35]);
+    assert_eq!(indexes(&Page::Items, &rules), vec![13, 11, 12, 14, 15, 16, 20, 27, 35]);
     assert_eq!(
         indexes(&Page::Warnings("Nobody to play.".to_string()), &rules),
         vec![13, 21, 27, 35]
@@ -297,7 +297,7 @@ fn empty_slots_and_info_slots_do_nothing() {
 fn items_page_offers_the_five_difficulty_presets() {
     // The presets of the difficulty command: slots 11, 12, 14, 15, 16 (13 is the card's info slot).
     let rules = Options::default();
-    assert_eq!(indexes(&Page::Items, &rules), vec![13, 11, 12, 14, 15, 16, 27, 35]);
+    assert_eq!(indexes(&Page::Items, &rules), vec![13, 11, 12, 14, 15, 16, 20, 27, 35]);
     assert_eq!(
         slot_at(&Page::Items, &rules, true, true, 13).unwrap().name,
         "Card difficulty"
