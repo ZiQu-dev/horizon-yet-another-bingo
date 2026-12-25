@@ -345,15 +345,18 @@ fn the_pool_with_objectives_adds_the_advancements_and_scorable_challenges_only()
     let plain = load_pool();
     let pool = with_objectives(&plain);
     let keys: Vec<&String> = pool.tiers.iter().flatten().filter(|entry| entry.starts_with("objective:")).collect();
-    // Every advancement of the original's advancements tier list (123 in all, counted from the file here), and the 60
-    // challenges the port can score (36 statistics, 16 all-of, 8 inverses; the item and NBT challenges are left out).
+    // Every advancement of the original's advancements tier list (123 in all, counted from the file here), and the 87
+    // challenges the port can score (36 statistics, 16 all-of, 8 inverses, 27 counted items; NBT challenges are left
+    // out). The counted items are the original's `many_*` challenges, each with the `count` its file gives.
     let advancements: serde_json::Value = serde_json::from_str(TIER_LISTS_ADVANCEMENTS).unwrap();
     let advancement_count: usize = ["S", "A", "B", "C", "D"].iter().map(|tier| advancements[tier].as_array().unwrap().len()).sum();
     assert_eq!(advancement_count, 123);
     assert_eq!(keys.iter().filter(|key| key.starts_with("objective:minecraft:")).count(), advancement_count);
-    assert_eq!(keys.iter().filter(|key| key.starts_with("objective:yet-another-minecraft-bingo:challenge/")).count(), 60);
+    assert_eq!(keys.iter().filter(|key| key.starts_with("objective:yet-another-minecraft-bingo:challenge/")).count(), 87);
     assert!(keys.iter().any(|key| key.as_str() == COPPER));
-    assert!(!keys.iter().any(|key| key.contains("many_coal") || key.contains("nbt_mending_book")));
+    // The original's `many_coal` is a challenge (4 to 32 coal); its NBT challenge is not.
+    assert!(keys.iter().any(|key| key.contains("many_coal")));
+    assert!(!keys.iter().any(|key| key.contains("nbt_mending_book")));
     // The plain items stay as they were.
     assert!(plain.tiers.iter().flatten().all(|item| pool.tiers.iter().flatten().any(|entry| entry == item)));
 }

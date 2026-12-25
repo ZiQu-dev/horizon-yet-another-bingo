@@ -48,6 +48,8 @@ pub type Tags = HashMap<String, Vec<String>>;
 pub enum Objective {
     /// A plain item (the square `scoring.rs` scores).
     Item { item: String },
+    /// A plain item held in `count` at once (`ItemObjectiveManager.kt`: the square is achieved with `count` of it).
+    Count { item: String, count: u32 },
     /// Any one of the entries (`one_of`).
     OneOf { entries: Vec<String>, permanent: bool },
     /// Every entry (`all_of`).
@@ -161,7 +163,7 @@ pub fn expand(entries: &[String], tags: &Tags) -> Vec<String> {
 /// Whether the objective is permanent: once a player holds it, the player keeps it.
 fn is_permanent(objective: &Objective) -> bool {
     match objective {
-        Objective::Item { .. } => false,
+        Objective::Item { .. } | Objective::Count { .. } => false,
         Objective::OneOf { permanent, .. }
         | Objective::AllOf { permanent, .. }
         | Objective::Inverse { permanent, .. }
@@ -180,6 +182,7 @@ fn is_retained(objective: &Objective, inventory_mode: bool) -> bool {
 fn holds_now(objective: &Objective, index: usize, uuid: u128, ctx: &Ctx, runtime: &mut Runtime) -> bool {
     match objective {
         Objective::Item { item } => item == FREE_SPACE || ctx.facts.held(uuid, item) >= 1,
+        Objective::Count { item, count } => ctx.facts.held(uuid, item) >= *count,
         Objective::OneOf { entries, .. } => {
             expand(entries, ctx.tags).iter().any(|item| ctx.facts.held(uuid, item) >= 1)
         }
@@ -268,19 +271,24 @@ pub fn update_team(
 /// once it is achieved (`ItemObjectiveManager`, `SomeOfObjectiveManager`, `InverseObjectiveManager`).
 pub fn seen_items(objective: &Objective, tags: &Tags) -> Vec<String> {
     match objective {
-        Objective::Item { item } => vec![item.clone()],
+        Objective::Item { item } | Objective::Count { item, .. } => vec![item.clone()],
         Objective::OneOf { entries, .. } | Objective::AllOf { entries, .. } => expand(entries, tags),
         Objective::Inverse { of, .. } => seen_items(of, tags),
         Objective::Stats { .. } | Objective::Advancement { .. } => Vec::new(),
     }
 }
 
-/// The items consume items takes, one each, from a player holding `held` who captured the square: the item, the first
+/// The items consume items takes, one each (a counted item takes its whole count), from a player holding `held` who captured the square: the item, the first
 /// held entry of a one-of, every entry of an all-of; nothing for the other kinds (`getInnerCapturedObjectives`).
 pub fn consumed_items(objective: &Objective, held: &HashMap<String, u32>, tags: &Tags) -> Vec<String> {
     let holds = |item: &String| held.get(item).is_some_and(|&count| count >= 1);
     match objective {
         Objective::Item { item } => Some(item.clone()).filter(holds).into_iter().collect(),
+        // Every one of the `count` items is taken (`confiscateScoredItem`), when the player holds that many.
+        Objective::Count { item, count } => {
+            let enough = held.get(item).is_some_and(|&have| have >= *count);
+            if enough { vec![item.clone(); *count as usize] } else { Vec::new() }
+        }
         Objective::OneOf { entries, .. } => expand(entries, tags).into_iter().find(holds).into_iter().collect(),
         Objective::AllOf { entries, .. } => expand(entries, tags).into_iter().filter(holds).collect(),
         Objective::Inverse { .. } | Objective::Stats { .. } | Objective::Advancement { .. } => Vec::new(),
@@ -290,12 +298,25 @@ pub fn consumed_items(objective: &Objective, held: &HashMap<String, u32>, tags: 
 /// The name of an objective for a tile's id and a `not` tile's text.
 pub fn describe(objective: &Objective) -> String {
     match objective {
-        Objective::Item { item } => item.clone(),
+        Objective::Item { item } | Objective::Count { item, .. } => item.clone(),
         Objective::OneOf { entries, .. } | Objective::AllOf { entries, .. } => entries.join(", "),
         Objective::Inverse { of, .. } => describe(of),
         Objective::Stats { stat_type, stat_name, .. } => stat_name.clone().unwrap_or_else(|| stat_type.clone()),
         Objective::Advancement { id, .. } => id.clone(),
     }
+}
+
+/// The name of a counted item: the item's name, then ` x<count>` when the count is more than one
+/// (`ItemObjectiveManager.init`, `displayName.append(" x${itemCount}")`).
+fn count_name(item: &str, count: u32) -> Text {
+    let name = wire::item_name(item);
+    if count <= 1 {
+        return name;
+    }
+    Text(Nbt::compound(vec![
+        ("text", Nbt::string("")),
+        ("extra", Nbt::list(vec![name.0, Nbt::compound(vec![("text", Nbt::string(&format!(" x{count}")))])])),
+    ]))
 }
 
 fn stack(item: &str, item_id: &dyn Fn(&str) -> Option<i32>) -> Option<ItemStack> {
@@ -319,6 +340,13 @@ pub fn to_tile(team: &str, square: &Square, index: usize, is_found: bool, item_i
                 image.decoration = Decoration::FreeSpace;
             }
             wire::item_name(item)
+        }
+        Objective::Count { item, count } => {
+            image.item = stack(item, item_id).map(|stack| ItemStack { count: *count as i32, ..stack });
+            if let Some(stack) = &image.item {
+                action = CardTileAction::Item(stack.clone());
+            }
+            count_name(item, *count)
         }
         Objective::OneOf { entries, .. } | Objective::AllOf { entries, .. } => {
             let items = expand(entries, tags);
@@ -506,6 +534,48 @@ fn parse_objective(value: &Value) -> Option<Objective> {
     }
 }
 
+/// How many of an item a challenge asks for, as its `count` gives it: a random number between two bounds
+/// (`NumberProvider.Random`, both included) or one of a list (`NumberProvider.Options`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CountSpec {
+    Range(i64, i64),
+    Options(Vec<i64>),
+}
+
+impl CountSpec {
+    /// The count when none was rolled: the smallest the spec allows.
+    fn least(&self) -> i64 {
+        match self {
+            CountSpec::Range(low, _) => *low,
+            CountSpec::Options(options) => options.iter().copied().min().unwrap_or(1),
+        }
+    }
+
+    fn roll(&self, rng: &mut Rng) -> i64 {
+        match self {
+            CountSpec::Range(low, high) => low + rng.next_below((high - low + 1).max(1) as usize) as i64,
+            CountSpec::Options(options) => options[rng.next_below(options.len())],
+        }
+    }
+}
+
+/// The count a catalog item challenge asks for, or `None` for an item with no `count` (a plain square).
+fn count_spec(id: &str) -> Option<CountSpec> {
+    let entry = &catalog_json()[id];
+    if entry["type"].as_str() != Some("item") {
+        return None;
+    }
+    let count = &entry["count"];
+    if let Some(options) = count.as_array() {
+        let options: Option<Vec<i64>> = options.iter().map(Value::as_i64).collect();
+        return options.filter(|options| !options.is_empty()).map(CountSpec::Options);
+    }
+    match count["type"].as_str()? {
+        "random" => Some(CountSpec::Range(count["min"].as_i64()?, count["max"].as_i64()?)),
+        _ => None,
+    }
+}
+
 /// The objective a square key stands for, or `None` for a key that is neither a catalog id nor a vanilla advancement.
 pub fn objective_of_key(key: &str) -> Option<Objective> {
     let (id, rolled) = split_key(key)?;
@@ -513,6 +583,11 @@ pub fn objective_of_key(key: &str) -> Option<Objective> {
         let mut objective = objective.clone();
         if let (Objective::Stats { min, .. }, Some(rolled)) = (&mut objective, rolled) {
             *min = rolled;
+        }
+        if let (Some(spec), Objective::Item { item }) = (count_spec(id), &objective) {
+            let item = item.clone();
+            let count = rolled.unwrap_or_else(|| spec.least()).max(1) as u32;
+            objective = Objective::Count { item, count };
         }
         return Some(objective);
     }
@@ -546,6 +621,10 @@ pub fn roll_numbers(seed: u64, card: &mut Card, indices: impl IntoIterator<Item 
     for index in indices {
         let Some(square) = card.squares.get_mut(index) else { continue };
         let Some((id, None)) = split_key(&square.item) else { continue };
+        if let Some(spec) = count_spec(id) {
+            square.item = format!("{}@{}", square.item, spec.roll(&mut rng));
+            continue;
+        }
         let Some(range) = catalog_json()[id]["randomMin"].as_array() else { continue };
         let (Some(low), Some(high)) = (range[0].as_i64(), range[1].as_i64()) else { continue };
         let rolled = low + rng.next_below((high - low + 1) as usize) as i64;
