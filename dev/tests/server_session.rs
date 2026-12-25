@@ -354,7 +354,8 @@ fn full_game_from_start_to_game_over() {
 
     let expected_lines: Vec<String> = row
         .iter()
-        .map(|name| format!("Alice got [{}]", name.strip_prefix("minecraft:").unwrap_or(name)))
+        // Alice and Bob are both on red, a team of two: the finder is named after the team's symbol (`getSymbolText`).
+        .map(|name| format!("\u{1F525} Alice got [{}]", name.strip_prefix("minecraft:").unwrap_or(name)))
         .collect();
     assert_eq!(broadcasts, expected_lines);
 

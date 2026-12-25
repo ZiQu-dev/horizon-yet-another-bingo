@@ -22,6 +22,7 @@ use mod_api::{
     ConfigFileError, ConfigPath, Flow, GameMode, Identifier, ItemKey, ItemStack, LevelResetError, MenuReplace, PayloadBytes,
     PayloadId, RuntimeGenerator, RuntimeLevel, RuntimeLevelError, ServerTickPhase, StatType, Tag, Text,
 };
+use mod_api::text::TextStyle;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
@@ -1043,15 +1044,41 @@ fn translated(line: &Line) -> Text {
         .args
         .iter()
         .zip(line.arg_keys.iter())
-        .map(|(arg, key)| match key {
-            // An item's name: the client's translation of its key, in brackets as the original shows it.
-            Some(key) => Text::literal("[")
-                .append(Text::translate(key.as_str(), Vec::new()))
-                .append(Text::literal("]")),
-            None => Text::literal(arg.as_str()),
+        .enumerate()
+        .map(|(index, (arg, key))| {
+            let text = match key {
+                // An item's name: the client's translation of its key, in brackets as the original shows it.
+                Some(key) => Text::literal("[")
+                    .append(Text::translate(key.as_str(), Vec::new()))
+                    .append(Text::literal("]")),
+                None => Text::literal(arg.as_str()),
+            };
+            match line.arg_colors.get(index).cloned().flatten() {
+                Some(color) => styled(text, &color),
+                None => text,
+            }
         })
         .collect();
-    Text::translate(line.key, args)
+    let text = Text::translate(line.key, args);
+    let text = match &line.color {
+        Some(color) => styled(text, color),
+        None => text,
+    };
+    match line.elapsed_ms {
+        // `formatWithTime`: the game clock in gray brackets, a space, then the message.
+        Some(elapsed_ms) => Text::literal("")
+            .append(styled(Text::literal(format!("[{}]", texts::elapsed_clock(elapsed_ms))), "gray"))
+            .append(Text::literal(" "))
+            .append(text),
+        None => text,
+    }
+}
+
+/// The text in one colour (a vanilla formatting name in lower case); its children inherit it.
+fn styled(text: Text, color: &str) -> Text {
+    let mut style = TextStyle::default();
+    style.color = Some(color.to_owned());
+    text.with_style(style)
 }
 
 /// The item names, loaded on the first use: BINGO_ASSETS, else the mod's data folder, as the client reads them.
