@@ -12,6 +12,7 @@ use crate::card_draw::{draw_card, team_outlines_shown, translate, truncate_to_wi
 use crate::config::{alignment_xy, card_pos, card_scale, message_scale, ClientConfig};
 use crate::fireworks::{hud_centre, hud_range, Fireworks};
 use crate::message_draw::{draw_messages, MessageView};
+use crate::multi_cards::extra_card_x;
 use crate::ready_draw::draw_ready;
 use crate::channels::{id, Dir, CHANNELS};
 use crate::host::Host;
@@ -860,6 +861,26 @@ impl BingoClient {
             let commands = draw_messages(&mut self.state.messages, &view);
             let below = card_y + CARD_HEIGHT as f32 * scale * (1.0 - alignment.1 as f32);
             Self::run(host, atlas, translate(commands, card_x.round() as i32, below.round() as i32), true);
+            // `drawHudCards`' other cards, with "Show multiple cards": the cards shown after the selected one, in order.
+            if let (true, Some((window_w, _))) = (self.config.show_multiple_cards, host.gui_size()) {
+                let right_aligned = alignment_xy(self.config.card_alignment).0 > 0;
+                let selected = self.state.selected_card().map(|(k, _)| k.clone());
+                let others: Vec<_> = self.state.cards.iter().filter(|(k, _)| selected.as_ref() != Some(*k)).collect();
+                for (i, (key, card)) in others.into_iter().enumerate() {
+                    let Some(x) = extra_card_x(i, card_x, scale, right_aligned, window_w as f32) else { continue };
+                    let formatting = card.display.team_color.as_deref();
+                    let colors = assets.team_colors(key.as_deref(), formatting);
+                    let team_name = card
+                        .display
+                        .team_name
+                        .as_ref()
+                        .map(|t| flatten(t, &lang))
+                        .map(|name| truncate_to_width(&name, 70, &|s| host.text_width(s)));
+                    let outline = |team: &str| assets.team_colors(Some(team), formatting).outline;
+                    let view = CardView { card, colors: &colors, now_ms: now, show_outlines: team_outlines_shown(self.config.card_team_outlines, true, false, self.state.cards.len()), team_outline: &outline, items: &assets, images: Some(&known), team_name, is_gui: false };
+                    Self::run(host, atlas, place_card(draw_card(&view), x, card_y, scale), false);
+                }
+            }
         }
         if let Some(screen_width) = host.gui_width().filter(|_| shown.ready) {
             let width = |s: &str| host.text_width(s);

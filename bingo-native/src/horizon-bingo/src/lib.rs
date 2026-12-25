@@ -43,6 +43,7 @@ pub mod client;
 pub mod atlas;
 pub mod text_plain;
 pub mod card_draw;
+pub mod multi_cards;
 pub mod assets;
 pub mod message_draw;
 pub mod ready_draw;
