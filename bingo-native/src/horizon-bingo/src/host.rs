@@ -130,6 +130,11 @@ pub trait Host {
     fn config_changed(&mut self, _json: &str) {}
     /// The settings screen's test button for the sound `id` (`sounds::name`), at the volume the config gives it.
     fn play_test_sound(&mut self, _id: &str, _volume: f32) {}
+    /// Sends a chat line or command (`/` first) to the server, for a Player Settings change (`/bingo prefs`). False when
+    /// the host cannot send it; the default cannot.
+    fn send_chat(&mut self, _message: &str) -> bool {
+        false
+    }
 
     /// The entity the crosshair is on, within reach, by UUID; None for a block or nothing. Read once a tick for the
     /// tooltip (`client.lookingAt()`): any entity, since the tooltips are keyed by entity. The default looks at nothing.

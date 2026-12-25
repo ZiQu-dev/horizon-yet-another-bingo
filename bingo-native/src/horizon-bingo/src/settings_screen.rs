@@ -20,8 +20,10 @@ use crate::config::{
     CardAlignment, CardOverlap, ClientConfig, MESSAGE_DURATION_RANGE, OFFSET_MIN, SCALE_RANGE, SOUNDS,
     SOUND_VOLUME_RANGE,
 };
+use crate::server::prefs::Setting as PlayerSetting;
 use crate::text_plain::Lang;
 use crate::ui_draw::UiDraw;
+use crate::update_settings::PlayerSettings;
 
 /// One option row, and each of a list's sections.
 const ROW_H: i32 = 24;
@@ -92,17 +94,19 @@ enum Row {
     Header(String),
     Setting(Setting),
     Button(Button),
+    /// A Player Settings toggle: the server keeps it, so a click asks the host to send the change (`take_player_change`).
+    Player(PlayerSetting),
 }
 
 fn row_height(row: &Row) -> i32 {
     match row {
         Row::Header(_) => HEADER_H,
-        Row::Setting(_) | Row::Button(_) => ROW_H,
+        Row::Setting(_) | Row::Button(_) | Row::Player(_) => ROW_H,
     }
 }
 
 /// The rows in YACL's order: the GUI category (quick start, then the HUD group, the messages group and the manual card
-/// position group), then the sounds, a group per sound.
+/// position group), the Player Settings category (bossbar, scoreboard, night vision), then the sounds, a group per sound.
 fn rows() -> Vec<Row> {
     let mut rows = vec![
         Row::Header("bingo.config.gui".into()),
@@ -125,6 +129,10 @@ fn rows() -> Vec<Row> {
         Row::Setting(Setting::CardAlignment),
         Row::Setting(Setting::CardOffsetX),
         Row::Setting(Setting::CardOffsetY),
+        Row::Header("bingo.player_settings".into()),
+        Row::Player(PlayerSetting::Bossbar),
+        Row::Player(PlayerSetting::Scoreboard),
+        Row::Player(PlayerSetting::NightVision),
         Row::Header("bingo.sound_settings".into()),
     ];
     for id in SOUNDS {
@@ -192,6 +200,10 @@ pub struct SettingsScreen {
     placement: bool,
     test_sound: Option<&'static str>,
     done: bool,
+    /// The player's settings as the server last sent them: the Player Settings rows show them.
+    player: PlayerSettings,
+    /// A Player Settings row was clicked: the setting and its new value, until the host takes it.
+    player_change: Option<(PlayerSetting, bool)>,
 }
 
 impl Default for SettingsScreen {
@@ -212,7 +224,20 @@ impl SettingsScreen {
             placement: false,
             test_sound: None,
             done: false,
+            player: PlayerSettings::default(),
+            player_change: None,
         }
+    }
+
+    /// The player's settings as the server holds them, for the Player Settings rows. The host sets them before a frame.
+    pub fn set_player(&mut self, player: PlayerSettings) {
+        self.player = player;
+    }
+
+    /// The Player Settings row clicked, once: the setting and the value it is to get. The host sends it to the server
+    /// as `/bingo prefs <setting> <value>`, which saves it and answers with the settings.
+    pub fn take_player_change(&mut self) -> Option<(PlayerSetting, bool)> {
+        self.player_change.take()
     }
 
     /// The whole screen for one frame, and its hit regions for the next input.
@@ -245,6 +270,19 @@ impl SettingsScreen {
                 match row {
                     Row::Header(key) => {
                         out.push(text(view, gw / 2, y + (HEADER_H - TEXT_H) / 2, tr(view, key), WHITE, true));
+                    }
+                    Row::Player(setting) => {
+                        let rect = Rect {
+                            x: list_x + list_w - INSET - WIDGET_W,
+                            y: y + (ROW_H - WIDGET_H) / 2,
+                            w: WIDGET_W,
+                            h: WIDGET_H,
+                        };
+                        out.push(text(view, list_x + INSET, y + (ROW_H - TEXT_H) / 2, tr(view, player_name_key(*setting)), WHITE, false));
+                        let on = setting.get(&self.player);
+                        let label = tr(view, if on { "options.on" } else { "options.off" });
+                        button_box(&mut out, view, rect, rect.contains(mouse), label);
+                        hits.push(Hit { rect, target: Target::Row(index) });
                     }
                     Row::Setting(setting) => {
                         let rect = Rect {
@@ -386,6 +424,10 @@ impl SettingsScreen {
                 self.test_sound = Some(id);
                 false
             }
+            Some(Row::Player(setting)) => {
+                self.player_change = Some((setting, !setting.get(&self.player)));
+                false
+            }
             _ => false,
         }
     }
@@ -414,6 +456,16 @@ fn name_key(setting: Setting) -> &'static str {
         Setting::CardOffsetX => "bingo.config.card_offset_x",
         Setting::CardOffsetY => "bingo.config.card_offset_y",
         Setting::SoundVolume(_) => "bingo.sound_settings.volume",
+    }
+}
+
+/// The language key of a Player Settings row's name.
+fn player_name_key(setting: PlayerSetting) -> &'static str {
+    match setting {
+        PlayerSetting::Bossbar => "bingo.player_settings.bossbar",
+        PlayerSetting::Scoreboard => "bingo.player_settings.scoreboard",
+        PlayerSetting::NightVision => "bingo.player_settings.night_vision",
+        _ => "bingo.player_settings",
     }
 }
 

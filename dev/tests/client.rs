@@ -1448,10 +1448,11 @@ fn the_test_button_of_a_sound_plays_it_at_its_configured_volume_and_changes_noth
     client.on_tick(&mut host);
     tap(&mut client, &mut host, "key.keyboard.o");
     client.render_screen(&mut host);
-    // 17 notches of 24 px scroll the list 408 px: the item_scored test button, 532 px down the list, is at 124 px.
-    client.screen_wheel((250, 100), -17.0);
+    // 21 notches of 24 px scroll the list 504 px: the item_scored test button, 592 px down the list (the Player Settings
+    // category adds 88 px above the sounds), is at 116 px.
+    client.screen_wheel((250, 100), -21.0);
     client.render_screen(&mut host);
-    client.screen_press((427, 240), (250, 136), &width6);
+    client.screen_press((427, 240), (250, 128), &width6);
     client.on_tick(&mut host);
     assert_eq!(host.test_sounds, [("item_scored".to_string(), 0.8)]);
     assert!(host.configs.is_empty());
