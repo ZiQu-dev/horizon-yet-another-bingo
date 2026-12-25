@@ -232,6 +232,12 @@ impl BingoClient {
         layer == SIDEBAR_LAYER && settings.is_some_and(|settings| !settings.scoreboard)
     }
 
+    /// Whether the start countdown runs, by the last ready packet (`GameStatus.Starting`). The client then does not
+    /// predict a use or an attack that the server cancels (`CountdownController.shouldPreventActions`).
+    pub fn countdown_running(&self) -> bool {
+        self.state.ready.as_ref().is_some_and(|ready| ready.state.status == crate::game::GameStatus::Starting)
+    }
+
     /// The original mod's files, loaded by the host from the prepared folder (or why that failed).
     pub fn set_assets(&mut self, assets: Result<Assets, String>) {
         match assets {

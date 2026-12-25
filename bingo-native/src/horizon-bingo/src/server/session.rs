@@ -1481,6 +1481,12 @@ impl Session {
         self.game.status() == GameStatus::Postgame
     }
 
+    /// Whether the players' actions are locked (`CountdownController.shouldPreventActions`): the lobby's start is loading
+    /// (the worlds reset) or the countdown runs. Use, attack and interact are then cancelled for everyone.
+    pub fn prevents_actions(&self) -> bool {
+        self.game.status() == GameStatus::Starting || self.starting()
+    }
+
     /// One server tick. Before play, the ready timer runs and starts the game when it ends. Otherwise the game moves
     /// on, and its events go to everyone.
     pub fn tick(&mut self, host: &mut dyn ServerHost) {

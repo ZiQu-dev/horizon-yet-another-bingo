@@ -242,6 +242,13 @@ fn with_session<T>(f: impl FnOnce(&mut Session) -> T) -> T {
     f(guard.get_or_insert_with(new_session))
 }
 
+/// Whether the start locks the players' actions on this server (`Session::prevents_actions`). No session yet means no
+/// game, so nothing is locked; the session is not made here.
+pub fn prevents_actions() -> bool {
+    guarded("prevents actions", || SESSION.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_some_and(Session::prevents_actions))
+        .unwrap_or(false)
+}
+
 /// A new server (a world opens): the old game and its players belong to the previous world.
 pub fn server_about_to_start() {
     *SESSION.lock().unwrap_or_else(PoisonError::into_inner) = None;
