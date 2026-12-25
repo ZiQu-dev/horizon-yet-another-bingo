@@ -709,11 +709,13 @@ pub struct Shown {
     /// Whether the objective an earlier run left in the world's save has been removed.
     swept: bool,
     rows: Vec<Row>,
+    /// The display slots that show it.
+    slots: Vec<String>,
 }
 
 impl Shown {
     pub const fn new() -> Self {
-        Self { active: false, swept: false, rows: Vec::new() }
+        Self { active: false, swept: false, rows: Vec::new(), slots: Vec::new() }
     }
 
     /// Makes the server's sidebar show `rows` (`None` takes it away). Only what changed is sent: a new sidebar is added and
@@ -724,29 +726,56 @@ impl Shown {
     /// run's rows. The first update removes the objective (removing it also clears its display slot) before anything else,
     /// so no row this state did not make survives: it would otherwise show an old header next to the new lines.
     pub fn update(&mut self, host: &mut dyn ServerHost, rows: Option<Vec<Row>>) {
+        self.show(host, rows, &["sidebar".to_string()]);
+    }
+
+    /// [`update`](Self::update) outside Lobby Mode, where only players on a team see the sidebar
+    /// (`ScoreboardService.shouldDisplayScoreboard`): it goes to the display slots of the teams' colours (`colors`), and the
+    /// server's own sidebar slot is never touched.
+    pub fn update_for_teams(&mut self, host: &mut dyn ServerHost, rows: Option<Vec<Row>>, colors: &[String]) {
+        let slots: Vec<String> = colors.iter().map(|color| format!("sidebar.team.{color}")).collect();
+        self.show(host, rows.filter(|_| !slots.is_empty()), &slots);
+    }
+
+    fn show(&mut self, host: &mut dyn ServerHost, rows: Option<Vec<Row>>, slots: &[String]) {
         if !self.swept {
             host.command(&format!("scoreboard objectives remove {OBJECTIVE}"));
             self.swept = true;
         }
         let Some(mut rows) = rows else {
             if self.active {
-                host.command("scoreboard objectives setdisplay sidebar");
+                // Removing the objective also clears the slots that show it.
+                if self.slots.iter().any(|slot| slot == "sidebar") {
+                    host.command("scoreboard objectives setdisplay sidebar");
+                }
                 host.command(&format!("scoreboard objectives remove {OBJECTIVE}"));
             }
             self.active = false;
             self.rows.clear();
+            self.slots.clear();
             return;
         };
         rows.truncate(MAX_ROWS);
+        // A team left the game: the objective is made again, so its slot is let go.
+        if self.active && self.slots.iter().any(|slot| !slots.contains(slot)) {
+            host.command(&format!("scoreboard objectives remove {OBJECTIVE}"));
+            self.active = false;
+            self.slots.clear();
+        }
 
         if !self.active {
             host.command(&format!(
                 "scoreboard objectives add {OBJECTIVE} dummy {{\"translate\":\"{TITLE_KEY}\",\"fallback\":\"{TITLE}\"}}"
             ));
             host.command(&format!("scoreboard objectives modify {OBJECTIVE} numberformat blank"));
-            host.command(&format!("scoreboard objectives setdisplay sidebar {OBJECTIVE}"));
             self.active = true;
             self.rows.clear();
+        }
+        for slot in slots {
+            if !self.slots.contains(slot) {
+                host.command(&format!("scoreboard objectives setdisplay {slot} {OBJECTIVE}"));
+                self.slots.push(slot.clone());
+            }
         }
 
         for (index, row) in rows.iter().enumerate() {

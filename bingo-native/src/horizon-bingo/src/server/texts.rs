@@ -887,6 +887,54 @@ pub fn lobby_not_open() -> Line {
     Line::new("bingo.native.lobby_not_open", "The lobby is not open yet, so the game cannot start.", &[])
 }
 
+/// A command that needs Lobby Mode was used in a world without it.
+pub fn needs_lobby_mode() -> Line {
+    Line::new("bingo.native.needs_lobby_mode", "This works only in Lobby Mode, and this world is not in it.", &[])
+}
+
+/// `LobbyModeService.getWarnings`.
+pub fn lobby_warnings() -> [Line; 3] {
+    [
+        Line::new(
+            "bingo.command.lobby.warning1",
+            "Bingo is currently running in survival mode - which will not overwrite your world save.",
+            &[],
+        ),
+        Line::new(
+            "bingo.command.lobby.warning2",
+            "However, turning on 'lobby mode' will DELETE YOUR WORLD FOLDER after each game to start from a fresh seed.",
+            &[],
+        ),
+        Line::new(
+            "bingo.command.lobby.warning3",
+            "There is no way to recover lost data if you enable this setting. Are you sure you want to continue?",
+            &[],
+        ),
+    ]
+}
+
+pub fn lobby_warning_confirm(command: &str) -> Line {
+    Line::new("bingo.command.lobby.warning4", "(run '%s' if you understand this and would like to proceed)", &[command])
+}
+
+pub fn lobby_restarting() -> Line {
+    Line::new("bingo.command.lobby.restarting", "Restarting the server...", &[])
+}
+
+pub fn lobby_must_run(command: &str) -> Line {
+    Line::new("bingo.command.lobby.must_run", "Error: You must run '%s' before this command.", &[command])
+}
+
+/// Lobby Mode could not be turned on; the reason is in the server's log.
+pub fn lobby_not_turned_on() -> Line {
+    Line::new("bingo.native.lobby_not_turned_on", "Lobby Mode could not be turned on. The server log says why.", &[])
+}
+
+/// The server did not take the stop: Lobby Mode begins with its next start.
+pub fn lobby_restart_needed() -> Line {
+    Line::new("bingo.native.lobby_restart_needed", "Restart the server to begin Lobby Mode.", &[])
+}
+
 /// The game did not start. `all_in_lobby` says whether every player was sent back to the lobby: when one was not (a dead
 /// player on the death screen, say), the line does not claim that everyone is there.
 pub fn start_failed(all_in_lobby: bool) -> Line {

@@ -104,6 +104,10 @@ pub fn right_click_block(click: &BlockClick<'_>, result: &mut InteractionResult)
 
 /// One server tick: runs the queued clicks, and makes the displays once a player is in the lobby.
 pub fn tick(host: &mut dyn ServerHost) {
+    // The panel and its displays are the lobby's: nothing is summoned or clicked in any other world.
+    if !server::lobby_mode() {
+        return;
+    }
     let clicks = std::mem::take(&mut *CLICKS.lock().unwrap_or_else(PoisonError::into_inner));
     for (player, action) in clicks {
         let state = panel_state(host);

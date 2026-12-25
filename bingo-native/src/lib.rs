@@ -29,6 +29,7 @@ use std::{
 mod countdown_lock;
 mod lobby_scene;
 mod server;
+mod nbt_tag;
 mod title_button;
 
 /// How many text widths are kept before the cache starts again.
@@ -955,7 +956,7 @@ impl Hooks for Mod {
         let Some(line) = command_line(&event.command) else { return Flow::Continue };
         match &event.source {
             CommandSource::Player { player, .. } => server::perform_command(host, player.uuid(), &line),
-            _ => server::perform_console_command(host, &line),
+            source => server::perform_console_command(host, &line, matches!(source, CommandSource::Console { .. })),
         }
     }
 

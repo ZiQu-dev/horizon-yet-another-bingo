@@ -37,7 +37,7 @@ pub const SHOW_PREVIEW_CARD: bool = true;
 /// The item the server gives: a filled map.
 pub const FILLED_MAP: &str = "minecraft:filled_map";
 /// Removes every bingo map from a player. The predicate matches the marker every bingo map carries.
-const CARD_ITEMS: &str = "minecraft:filled_map[minecraft:custom_data~{bingo_card:1b}]";
+pub(crate) const CARD_ITEMS: &str = "minecraft:filled_map[minecraft:custom_data~{bingo_card:1b}]";
 
 /// What a player should hold, for the map of one key.
 #[derive(Debug, Clone, PartialEq, Eq)]
