@@ -442,6 +442,17 @@ impl ServerHost for ServerAdapter<'_> {
         Some(i32::from(self.host.commands().run_command_with_output(line).success))
     }
 
+    fn show_dialog(&mut self, player: u128, dialog: &horizon_bingo::nbt::Nbt) -> bool {
+        // A dialog is a compound: the API takes it as one.
+        let Tag::Compound(compound) = super::nbt_tag::to_tag(dialog) else {
+            return false;
+        };
+        match self.host.player(player) {
+            Some(handle) => handle.show_dialog(&mut *self.host, &compound),
+            None => false,
+        }
+    }
+
     fn effect_duration(&self, player: u128, effect: &str) -> Option<Option<i32>> {
         let entity = self.host.player(player)?.entity();
         let living = self.host.living(entity)?;
@@ -1260,6 +1271,21 @@ pub fn player_logged_in(host: &mut dyn mod_api::ServerHost, uuid: u128, name: &s
     };
     guarded("player logged in", || {
         with_session(|s| s.on_join(&mut ServerAdapter { host: &mut *host }, &player))
+    });
+    // The original's `LobbyModeController` join hint. Lobby Mode is not in the port, so only the operator and the
+    // player's own hide setting decide. Dedicated and single player differ in the hint's text, not in who gets it.
+    guarded("join hint", || {
+        let operator = is_op(&*host, uuid);
+        let kind = if CLIENT_PROCESS.load(Ordering::Relaxed) {
+            horizon_bingo::server::join_hint::Kind::Singleplayer
+        } else {
+            horizon_bingo::server::join_hint::Kind::Dedicated
+        };
+        with_session(|s| {
+            if horizon_bingo::server::join_hint::wanted(operator, s.hides_lobby_prompt(uuid)) {
+                horizon_bingo::server::join_hint::send(&mut ServerAdapter { host: &mut *host }, &player, kind);
+            }
+        })
     });
 }
 
