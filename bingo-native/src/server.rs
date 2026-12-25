@@ -1735,6 +1735,19 @@ pub fn menu_clicked(
         Outcome::Show(next) => {
             show_lobby_page(host, uuid, window, next);
         }
+        // A tier stepper whose counts add up to the card's squares: `difficulty` runs, then the draft page stays.
+        Outcome::Commit { page, line } => {
+            let reply = guarded("bingo menu command", || {
+                with_session(|s| {
+                    s.button_command(&mut ServerAdapter { host: &mut *host }, uuid, &line)
+                })
+            })
+            .unwrap_or_default();
+            if !reply.is_empty() {
+                tell_player(host, uuid, Text::literal(reply));
+            }
+            show_lobby_page(host, uuid, window, page);
+        }
         Outcome::Close => {
             LOBBY_MENUS
                 .lock()
