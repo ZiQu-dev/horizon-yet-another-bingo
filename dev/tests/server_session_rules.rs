@@ -531,11 +531,13 @@ fn resume_after_a_first_win_turns_the_end_condition_off() {
     host.take();
     assert_eq!(host.take_broadcasts(), ["The game continues."]);
     assert!(status(&mut session, &mut host).contains("Playing"));
-    // The original raises the winner's goal; the port keeps one goal for every team, so it takes the original's next
-    // choice: the game ends only when every team has won.
-    assert!(run(&mut session, &mut host, None, "options").contains("End: all teams win"));
+    // `GameResumeService`: the winner's goal grows by 8 items (1 to 9); the end condition stays first win.
+    let options = run(&mut session, &mut host, None, "options");
+    assert!(options.contains("Goal: 9 item(s)"), "{options}");
+    // The end is named only when it is not the default (first win), so it is not in the line.
+    assert!(!options.contains("End:"), "{options}");
 
-    // Another square: Alice's team had reached the goal already, and Blue has not, so the game does not end again.
+    // Another square: Alice's team has 2 of the 9 items and Blue has not reached the goal, so the game does not end.
     session.on_inventory(&mut host, ALICE, &held(&names[0..2]));
     host.take();
     assert_eq!(host.take_broadcasts(), [format!("Alice got [{}]", short(&names[1]))]);
